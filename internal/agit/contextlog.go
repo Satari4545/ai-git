@@ -203,6 +203,17 @@ func summarizeNote(raw []byte) (*noteSummary, error) {
 		}
 	}
 
+	// Notes can come from teammates whose redaction was off, or from older
+	// agit versions. Every reader of this summary shows it to a person or
+	// an agent (agit why, context log, MCP get_history and
+	// get_context_for_files, PR summaries, the Claude Code hook), so redact
+	// on the way out regardless of agit.redact, like get_context does.
+	// File paths are left alone.
+	summary.Intent = RedactString(summary.Intent)
+	summary.Decisions = redactList(summary.Decisions)
+	summary.Risks = redactList(summary.Risks)
+	summary.NextSteps = redactList(summary.NextSteps)
+
 	return summary, nil
 }
 

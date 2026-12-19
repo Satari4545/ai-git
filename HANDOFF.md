@@ -100,7 +100,7 @@ Manual commands:
 ```powershell
 git notes --ref=agit show HEAD
 git push origin refs/notes/agit
-git fetch origin refs/notes/agit:refs/notes/agit
+git fetch origin "+refs/notes/agit*:refs/notes/remotes/origin/agit*"   # what `agit init` configures; agit fetch/pull merge it
 ```
 
 The visible GitHub-compatible pointer is the commit message trailer:
@@ -183,8 +183,8 @@ Long-term positioning:
 - Package name is `agentic-git` because `agit`, `aigit`, and `ai-git` are unavailable or blocked on npm.
 - Commits that get their note from the post-commit hook carry no trailer. If
   that note is never pushed, nothing reveals that context is missing.
-- Checkout feed is on by default and targets Codex when no bridge is
-  selected.
+- Checkout feed runs only after `agit bridge <agent> install`; with no
+  bridge, context is still restored for MCP `get_context`.
 
 Tests: `go test ./...` covers the commands end to end against real temporary
 repos, with fake agent CLIs. CI runs on Ubuntu and Windows. Tests must stay

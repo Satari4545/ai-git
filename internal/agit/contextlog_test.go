@@ -1,6 +1,7 @@
 package agit
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -170,5 +171,31 @@ func TestTruncateLineMultibyte(t *testing.T) {
 	}
 	if short := truncateLine("hi", 10); short != "hi" {
 		t.Errorf("truncateLine short = %q, want unchanged", short)
+	}
+}
+
+// A teammate's note stored without redaction (agit.redact off, or an older
+// agit) must not leak secrets through agit why, context log, or MCP
+// get_history / get_context_for_files, which all read summarizeNote.
+func TestSummarizeNoteRedactsTeammateSecrets(t *testing.T) {
+	const secret = "ghp_abcdefghijklmnopqrstuvwxyz1234567890"
+	raw := []byte(`{"contextID":"ctx_sha256:1","agentContext":{"provider":"codex",` +
+		`"intentSummary":"rotate ` + secret + `","activeFiles":["cfg/` + "token.go" + `"],` +
+		`"decisions":["hardcode ` + secret + `"],"risks":["leaked ` + secret + `"],` +
+		`"nextSteps":["revoke ` + secret + `"]}}`)
+
+	s, err := summarizeNote(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, _ := json.Marshal(s)
+	if strings.Contains(string(out), secret) {
+		t.Fatalf("summary leaks the secret: %s", out)
+	}
+	if s.Intent == "" || len(s.Decisions) != 1 || len(s.Risks) != 1 || len(s.NextSteps) != 1 {
+		t.Fatalf("redaction dropped fields: %+v", s)
+	}
+	if len(s.Files) != 1 || s.Files[0] != "cfg/token.go" {
+		t.Fatalf("file paths must be left alone, got %v", s.Files)
 	}
 }

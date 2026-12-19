@@ -175,8 +175,9 @@
   with fresh, unused context the agent recorded through MCP, with a
   one-line warning. With no such context it fails as before. Other
   provider failures (errors, timeouts, bad output) still fail the commit.
-- MCP `get_context`, `agit mcp get-context` and the checkout feed redact
-  the restored note on the way out, whatever `agit.redact` says, because
+- MCP `get_context`, `agit mcp get-context`, the checkout feed, `agit why`,
+  `agit context log`, and MCP `get_history` / `get_context_for_files`
+  redact notes on the way out, whatever `agit.redact` says, because
   the note may be a teammate's written without redaction or by an older
   agit. The JSON shape is unchanged, and the stored note is untouched.
 - `package.json` declares the license as the SPDX id `AGPL-3.0-only`
