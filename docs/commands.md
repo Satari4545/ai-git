@@ -289,23 +289,45 @@ into yours (a fast-forward when possible, otherwise
 `git notes merge -s union`), if the remote has that ref. Local notes are
 never replaced.
 
-### `agit context carry <base>..<head> --onto <commit> [--dry-run] [--push <remote>]`
+### `agit context carry <base>..<head> (--onto <commit> | --onto-range <newbase>..<newhead> | --merged <commit>) [--dry-run] [--push <remote>]`
 
-Copies the notes of the commits in `<base>..<head>` onto one target commit,
-typically the commit GitHub created for a squash or rebase merge. (An empty
-side of the range means `HEAD`.)
+Copies the notes of the commits in `<base>..<head>` onto the commits a squash
+or rebase merge created. (An empty side of a range means `HEAD`.) Give
+exactly one target:
 
-- **Combined note:** the newest source note's top-level keys stay primary.
-  `carriedFrom` lists every source. `contextID` is recomputed over the
-  combined payload.
-- **Idempotent.** An existing note on the target is merged in, not dropped.
-  If the range is already in the target's history (a normal merge), carry
-  does nothing.
+- **`--onto <commit>`** writes one combined note on `<commit>`, typically a
+  squash commit. The newest source note's top-level keys stay primary, and
+  `carriedFrom` lists every source. With several contexts, `contextID` is
+  recomputed over the combined payload. A single context keeps its ID.
+- **`--onto-range <newbase>..<newhead>`** gives each rebased commit its
+  original commit's note. The target range must be a linear chain of
+  single-parent commits on `<newbase>`. Commits are paired by
+  `git patch-id --stable`, then by author, author date, and subject, which
+  catches commits whose patch changed during the rebase. A `fixup!`,
+  `squash!`, or `amend!` commit without a counterpart joins the commit it
+  names. Any other unmatched commit, such as one the rebase dropped, folds
+  onto the last rebased commit. carry prints the pairing of each commit
+  that has a note, and every fold. It refuses a multi-commit target range
+  where nothing matches.
+- **`--merged <commit>`** works out how the range was merged into `<commit>`
+  (GitHub's `merge_commit_sha`) and acts on it. For a merge commit or
+  fast-forward, it does nothing. For a rebase, it uses `--onto-range` over the
+  verified chain of rebased commits ending at `<commit>`. For a squash, or
+  anything it can't verify, it uses `--onto <commit>`. The GitHub Action uses
+  this mode.
+
+All modes share these behaviors:
+
+- **Idempotent.** A target that already holds the source contexts, matched
+  by context ID, is left alone. An existing note on a target is merged in,
+  not dropped. If the range is already in the target's history (a normal
+  merge), carry does nothing. An unreadable note on a target stops the carry
+  before anything is written.
 - **Missing notes:** carry reports commits whose message names an
-  `Agit-Context-ID` but have no local note. It also checks the target's own
-  trailers.
-- `--dry-run` (`-n`) prints the note without writing it. It can't be combined
-  with `--push`.
+  `Agit-Context-ID` but have no local note. `--onto` also checks the
+  target's own trailers.
+- `--dry-run` (`-n`) prints the notes without writing them. It can't be
+  combined with `--push`.
 - `--push <remote>` fetches the remote notes, merges them with the local ones,
   and pushes. If a concurrent update rejects the push, carry retries.
 
@@ -321,7 +343,11 @@ Summarizes a range of commits, such as a PR:
 It counts commits without context and commits with a trailer but no note.
 Every string is redacted, even when `agit.redact` is off, and capped in size.
 The Markdown output starts with `<!-- agit-context -->` and stays under GitHub
-comment limits. `--json` uses the schema `agit.pr-context-summary.v0`.
+comment limits. Note text and commit subjects are treated as hostile and
+escaped: they can't @mention anyone, reference issues, add links, images, or
+HTML, or break the table or `<details>` block. `--json` uses the schema
+`agit.pr-context-summary.v0`. Its strings are redacted but not
+Markdown-escaped, so escape them yourself before you render them.
 
 ---
 

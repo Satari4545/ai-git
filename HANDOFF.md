@@ -29,9 +29,11 @@ The near-term MVP should prove that coding agents can reliably record structured
   `get_context_for_files`, a `git blame` for rationale.
 - `internal/agit/notes.go` reads notes tolerantly: concatenated notes from a
   rebase squash or union merge become one logical note with `carriedFrom`.
-- `internal/agit/carry.go` and `summary.go` implement
-  `agit context carry` (squash and rebase merges) and `agit context summary`
-  (PR comment). The GitHub Action is in `.github/actions/agit-context`.
+- `internal/agit/carry.go`, `carry_rebase.go`, and `summary.go` implement
+  `agit context carry` (one note for a squash, one per commit for a rebase
+  merge, `--merged` to detect which) and `agit context summary` (PR
+  comment). The GitHub Action is in `.github/actions/agit-context`; fork
+  PRs use `examples/github-actions/agit-context-fork.yml`.
 - `internal/agit/mcp.go` is the MCP stdio server. Its tools are
   `record_context`, `get_context`, `get_git_state`, `get_context_status`,
   `get_history`, and `get_context_for_files`.

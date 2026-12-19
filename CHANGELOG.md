@@ -28,12 +28,48 @@
   commit as one combined note. It is idempotent and merges with an existing
   note. It reports commits whose `Agit-Context-ID` trailer has no note, and
   `--push` syncs and pushes the notes, retrying on concurrent updates.
+- Rebase merges get one note per commit. GitHub's "Rebase and merge"
+  creates one new commit per PR commit. Before, carry folded every note onto
+  the last of them. `agit context carry <base>..<head> --onto-range
+  <newbase>..<newhead>` pairs each original commit with its rebased commit:
+  first by `git patch-id --stable`, then by author, author date, and subject,
+  for commits whose patch changed while rebasing. A `fixup!`/`squash!`
+  commit joins the commit it names. Other unmatched commits, such as dropped
+  ones, fold onto the last rebased commit, with a message. The target range
+  must be a linear chain of single-parent commits.
+- `agit context carry <base>..<head> --merged <commit>` reads the commit
+  graph to tell a merge commit (nothing to carry), a squash (one combined
+  note), and a rebase merge (one note per rebased commit) apart. When it
+  can't verify a rebased range, it falls back to one note on `<commit>`. The
+  Action now uses it with `merge_commit_sha`.
+- A carried note with a single context keeps that context's `contextID`, so
+  it still matches the `Agit-Context-ID` trailer a rebase keeps. Carrying
+  skips targets that already hold the source contexts by context ID,
+  including notes git copied during a local rebase. It plans every note
+  before writing any.
 - New `agit context summary <base>..<head> [--markdown|--json]` renders a
   redacted, size-capped PR context summary. The Markdown starts with
-  `<!-- agit-context -->` so a bot can update one comment in place.
+  `<!-- agit-context -->` so a bot can update one comment in place. Note
+  text and commit subjects are escaped as hostile input. They can't
+  @mention anyone, reference issues (`#123`, `GH-123`), add links, images,
+  autolinked URLs, HTML, or math, or break out of the table, code spans, or
+  `<details>` block. Backslash and HTML-entity tricks are escaped too, and
+  bidirectional-override characters are removed.
 - New composite GitHub Action (`.github/actions/agit-context`) and an example
   workflow (`examples/github-actions/agit-context.yml`). The action comments
-  the PR summary and carries notes onto squash/rebase merge commits.
+  the PR summary and carries notes onto squash/rebase merge commits. It
+  updates only a marker comment its own token wrote, so a user can't hijack
+  it by posting the marker.
+- Fork PRs: a new example workflow
+  (`examples/github-actions/agit-context-fork.yml`) runs on
+  `pull_request_target` and never checks out or runs PR code. It checks out
+  the base repository, installs a pinned agit, and fetches the fork's
+  `refs/notes/agit` as data. That fetch is https-only, fsck-checked, sends no
+  token, and lands in a tracking ref that is never pushed. The workflow then
+  posts the summary comment with least-privilege job permissions. Carrying a
+  fork's notes on merge is opt-in (`AGIT_CARRY_FORKS=true`, action input
+  `carry-forks`), because the fork owner can rewrite notes after review. The
+  same-repo workflow now skips fork PRs.
 
 ### Plain `git commit` capture
 

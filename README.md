@@ -232,12 +232,17 @@ migrate (`agit doctor` flags it).
   `git rebase` copy notes to the rewritten commits. When a squash or fixup
   combines notes, ai-git reads them as one merged context.
 - GitHub squash and rebase merges create new commits on the server, and notes
-  don't follow them. `agit context carry <base>..<head> --onto <merge-commit>
-  --push origin` copies the PR's context onto the merge commit.
+  don't follow them. `agit context carry <base>..<head> --merged
+  <merge-commit> --push origin` copies the PR's context onto them. A squash
+  commit gets one combined note. After a rebase merge, each rebased commit
+  gets its own original commit's note.
 - The [example workflow](examples/github-actions/agit-context.yml) runs the
   composite action in `.github/actions/agit-context`. On each PR it posts one
   updating context-summary comment (`agit context summary`). After a squash or
-  rebase merge it runs the carry for you.
+  rebase merge it runs the carry for you. PRs from forks use a separate
+  [`pull_request_target` workflow](examples/github-actions/agit-context-fork.yml)
+  that never runs PR code. See
+  [Fork pull requests](docs/how-it-works.md#fork-pull-requests).
 
 ### Plain `git commit` with hooks
 
