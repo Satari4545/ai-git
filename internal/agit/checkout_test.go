@@ -279,6 +279,91 @@ func TestCheckoutFailedFeedWarnsWithoutFailing(t *testing.T) {
 	}
 }
 
+// setupCheckoutFeedRepo commits feat.go with an AGIT note, then moves to a
+// note-less branch, so checking out the returned commit restores context.
+func setupCheckoutFeedRepo(t *testing.T) (dir, head string) {
+	t.Helper()
+
+	dir = testutil.InitRepo(t)
+	testutil.SetHome(t, t.TempDir())
+	t.Setenv("AGIT_MCP_SILENT", "1")
+
+	head = testutil.CommitFile(t, dir, "feat.go", "package x", "feature work")
+	addAgitNote(t, dir, head, testCheckoutNote)
+	testutil.RunGit(t, dir, "checkout", "-qb", "other")
+	testutil.CommitFile(t, dir, "other.go", "package x", "other work")
+	return dir, head
+}
+
+// A codex binary on PATH is not consent to a model call: with no bridge
+// configured, the default checkout feed must never run an agent CLI.
+func TestCheckoutWithoutBridgeNeverRunsAgent(t *testing.T) {
+	dir, head := setupCheckoutFeedRepo(t)
+	stubArgs := writeCodexStub(t, "")
+
+	stderr := captureStderr(t, func() {
+		if err := Checkout([]string{"-q", head}); err != nil {
+			t.Fatalf("Checkout failed: %v", err)
+		}
+	})
+	if _, err := os.Stat(stubArgs); !os.IsNotExist(err) {
+		t.Fatalf("checkout ran codex without a configured bridge (args record stat: %v)", err)
+	}
+	if strings.Contains(stderr, "warning") || strings.Contains(stderr, "bridge") {
+		t.Errorf("unconfigured default feed must skip silently, stderr: %q", stderr)
+	}
+	if _, ok, err := LoadCheckoutContextRaw(); err != nil || !ok {
+		t.Errorf("context must still be restored without a bridge, ok=%v err=%v", ok, err)
+	}
+
+	// Asking for the feed explicitly explains why nothing was fed.
+	testutil.RunGit(t, dir, "checkout", "-q", "other")
+	stderr = captureStderr(t, func() {
+		if err := Checkout([]string{"--feed-context", "-q", head}); err != nil {
+			t.Fatalf("Checkout --feed-context failed: %v", err)
+		}
+	})
+	if _, err := os.Stat(stubArgs); !os.IsNotExist(err) {
+		t.Fatalf("--feed-context ran codex without a configured bridge (args record stat: %v)", err)
+	}
+	if !strings.Contains(stderr, "no agent bridge configured") || !strings.Contains(stderr, "agit bridge <agent> install") {
+		t.Errorf("--feed-context without a bridge should print the install hint, stderr: %q", stderr)
+	}
+}
+
+// Installing a bridge is the opt-in (and a provider command written by an
+// older bridge install still counts): the default feed then runs it.
+func TestCheckoutFeedsConfiguredBridge(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, dir string)
+	}{
+		{"bridge install", func(t *testing.T, dir string) {
+			if err := Bridge([]string{"codex", "install"}); err != nil {
+				t.Fatalf("agit bridge codex install failed: %v", err)
+			}
+		}},
+		{"legacy bridge provider command", func(t *testing.T, dir string) {
+			testutil.RunGit(t, dir, "config", "agit.contextCommand", "agit bridge codex provider")
+		}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir, head := setupCheckoutFeedRepo(t)
+			stubArgs := writeCodexStub(t, "")
+			tt.setup(t, dir)
+
+			if err := Checkout([]string{"-q", head}); err != nil {
+				t.Fatalf("Checkout failed: %v", err)
+			}
+			if args := readCodexStubArgs(t, stubArgs); !strings.Contains(args, head) {
+				t.Errorf("codex feed missing restored commit %s:\n%s", head, args)
+			}
+		})
+	}
+}
+
 func TestRestoreHEADContextClearsStaleState(t *testing.T) {
 	dir := testutil.InitRepo(t)
 
@@ -336,6 +421,7 @@ func TestCheckoutBinaryAutoFeedNeverPrompts(t *testing.T) {
 
 	t.Run("failed feed warns, exits zero, keeps state", func(t *testing.T) {
 		dir, head := initBinaryTestRepo(t)
+		testutil.RunGit(t, dir, "config", "agit.bridge", "codex")
 		writeFailingCodexStub(t)
 
 		stdout, stderr, err := runAgitBinary(t, bin, dir, "checkout", "-q", "-")
@@ -347,6 +433,23 @@ func TestCheckoutBinaryAutoFeedNeverPrompts(t *testing.T) {
 		}
 		if !strings.Contains(stderr, "warning") {
 			t.Errorf("expected a stderr warning for the failed feed, stderr: %q", stderr)
+		}
+		assertBinaryCheckoutState(t, dir, head)
+	})
+
+	t.Run("no bridge configured never runs an agent CLI", func(t *testing.T) {
+		dir, head := initBinaryTestRepo(t)
+		stubArgs := writeCodexStub(t, "")
+
+		stdout, stderr, err := runAgitBinary(t, bin, dir, "checkout", "-q", "-")
+		if err != nil {
+			t.Fatalf("agit checkout exited non-zero: %v\nstdout: %s\nstderr: %s", err, stdout, stderr)
+		}
+		if _, err := os.Stat(stubArgs); !os.IsNotExist(err) {
+			t.Fatalf("agit checkout ran codex without a configured bridge (args record stat: %v)", err)
+		}
+		if strings.Contains(stderr, "warning") {
+			t.Errorf("no feed was attempted, so no warning is expected, stderr: %q", stderr)
 		}
 		assertBinaryCheckoutState(t, dir, head)
 	})

@@ -70,6 +70,15 @@
   `-sm msg`, `-amsg`, `-sF file`). It no longer appends the agent's suggested
   message as a second paragraph to a message given that way. It also no
   longer adds `-m` next to `-F`/`-C`/`-c`, which git rejects.
+- No implicit agent bridge. With `agit.bridge` unset, agit no longer falls
+  back to Codex, so `agit checkout` never runs `codex exec resume` (a model
+  call) for a user who has Codex installed but never configured agit. The
+  checkout feed only runs after `agit bridge <agent> install`. Repos whose
+  `agit.contextCommand` was written by a bridge install
+  (`agit bridge <agent> provider`) keep working: the bridge is inferred from
+  it. `agit checkout --feed-context` without a bridge prints the install
+  hint; `agit doctor` reports no bridge as WARN (not FAIL) and SKIPs the
+  per-bridge checks.
 
 ## v0.2.0 (2026-10-02)
 

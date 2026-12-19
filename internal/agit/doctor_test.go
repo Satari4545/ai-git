@@ -195,6 +195,49 @@ func TestDoctorInvalidBridge(t *testing.T) {
 	}
 }
 
+// No bridge is a supported setup (MCP-only, or not chosen yet): doctor
+// explains how to pick one instead of failing, and skips per-bridge checks.
+func TestDoctorNoBridgeWarnsWithoutFailing(t *testing.T) {
+	testutil.SetHome(t, t.TempDir())
+	testutil.InitRepo(t)
+	testutil.FakeCLIOnPath(t, "codex", testutil.FakeCLI{})
+
+	out := captureStdout(t, func() {
+		if err := Doctor(); err != nil {
+			t.Fatalf("Doctor() = %v with no bridge, want nil", err)
+		}
+	})
+	for _, want := range []string{
+		"[WARN] bridge configured",
+		"no agent bridge configured",
+		"agit bridge <agent> install",
+		"[SKIP] bridge CLI on PATH",
+		"[SKIP] MCP server installed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("doctor output missing %q\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "[FAIL]") || strings.Contains(out, "codex") {
+		t.Errorf("no bridge must not FAIL or imply codex:\n%s", out)
+	}
+}
+
+func TestDoctorInfersLegacyBridge(t *testing.T) {
+	testutil.SetHome(t, t.TempDir())
+	dir := testutil.InitRepo(t)
+	testutil.RunGit(t, dir, "config", "agit.contextCommand", "agit bridge codex provider")
+	testutil.FakeCLIOnPath(t, "codex", testutil.FakeCLI{})
+
+	out := captureStdout(t, func() { _ = Doctor() })
+	if !strings.Contains(out, "[PASS] bridge configured") || !strings.Contains(out, "inferred from agit.contextCommand") {
+		t.Errorf("doctor should report the inferred codex bridge:\n%s", out)
+	}
+	if !strings.Contains(out, "[PASS] bridge CLI on PATH") {
+		t.Errorf("inferred bridge should get its CLI checked:\n%s", out)
+	}
+}
+
 func TestDoctorClaudeMCPViaCLI(t *testing.T) {
 	home := t.TempDir()
 	testutil.SetHome(t, home)

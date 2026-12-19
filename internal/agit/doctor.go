@@ -18,6 +18,9 @@ const (
 	doctorPass doctorStatus = "PASS"
 	doctorWarn doctorStatus = "WARN"
 	doctorFail doctorStatus = "FAIL"
+	// doctorSkip marks a check that does not apply to this setup, such as
+	// per-bridge checks when no bridge is configured. It never fails.
+	doctorSkip doctorStatus = "SKIP"
 )
 
 type doctorCheck struct {
@@ -27,9 +30,9 @@ type doctorCheck struct {
 
 var errDoctorFailed = errors.New("one or more doctor checks failed")
 
-// Doctor runs the setup checklist and prints PASS/WARN/FAIL per item with a
-// one-line remediation hint. It exits 0 when nothing FAILs; WARN covers
-// degraded-but-working setups. Without a git repo the remaining checks
+// Doctor runs the setup checklist and prints PASS/WARN/FAIL/SKIP per item
+// with a one-line remediation hint. It exits 0 when nothing FAILs; WARN
+// covers degraded-but-working setups. Without a git repo the remaining checks
 // cannot run, so that check gates the rest.
 func Doctor() error {
 	status, detail := checkDoctorGitRepo()
@@ -101,7 +104,11 @@ func checkDoctorBridgeConfigured() (doctorStatus, string) {
 	name, _ := gitwrap.OutputQuiet("config", "--get", "agit.bridge")
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return doctorWarn, "agit.bridge not set (defaults to codex) — run `agit bridge <agent> install` to select your agent"
+		if inferred := bridgeFromContextCommand(); inferred != "" {
+			b, _ := GetBridge(inferred)
+			return doctorPass, fmt.Sprintf("%s (%s), inferred from agit.contextCommand", b.Name(), b.DisplayName())
+		}
+		return doctorWarn, "no agent bridge configured, so checkout context is not fed to an agent — run `agit bridge <agent> install` (see `agit bridge list`)"
 	}
 	b, err := GetBridge(name)
 	if err != nil {
@@ -112,6 +119,9 @@ func checkDoctorBridgeConfigured() (doctorStatus, string) {
 
 func checkDoctorBridgeCLI() (doctorStatus, string) {
 	b, err := ActiveBridge()
+	if errors.Is(err, ErrNoBridgeConfigured) {
+		return doctorSkip, "no agent bridge configured"
+	}
 	if err != nil {
 		return doctorFail, err.Error()
 	}
@@ -127,6 +137,9 @@ func checkDoctorBridgeCLI() (doctorStatus, string) {
 
 func checkDoctorMCPInstalled() (doctorStatus, string) {
 	b, err := ActiveBridge()
+	if errors.Is(err, ErrNoBridgeConfigured) {
+		return doctorSkip, "no agent bridge configured; `agit mcp install <agent>` works without one"
+	}
 	if err != nil {
 		return doctorFail, err.Error()
 	}
