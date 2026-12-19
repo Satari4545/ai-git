@@ -149,6 +149,18 @@ func TestMCPStdioProtocol(t *testing.T) {
 		t.Errorf("malformed JSON: want -32700 with id null, got %s", parseErr.Raw)
 	}
 
+	// A blank line is not a message and gets no answer; valid JSON that is
+	// not a request object is -32600 (invalid request), not a parse error.
+	s.sendLine("")
+	s.sendLine(`["not","a","request"]`)
+	if invalid := s.next(); invalid.Error == nil || invalid.Error.Code != -32600 || string(invalid.ID) != "null" {
+		t.Errorf("non-object JSON: want -32600 with id null, got %s", invalid.Raw)
+	}
+	s.sendLine(`{"jsonrpc":"2.0","id":8}`)
+	if invalid := s.next(); invalid.Error == nil || invalid.Error.Code != -32600 || string(invalid.ID) != "8" {
+		t.Errorf("request without method: want -32600 with id 8, got %s", invalid.Raw)
+	}
+
 	// A request line far beyond bufio.Scanner's 64KB default.
 	big := strings.Repeat("x", 200*1024)
 	text := s.tool("record_context", map[string]any{"provider": "e2e", "intent": "big line " + big})

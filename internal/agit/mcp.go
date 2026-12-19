@@ -2,6 +2,7 @@ package agit
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"io"
 	"os"
@@ -62,6 +63,91 @@ func MCPServe() error {
 	return serveMCP(os.Stdin, os.Stdout)
 }
 
+// JSON-RPC 2.0 error codes for messages the server cannot dispatch.
+const (
+	rpcParseError     = -32700 // not valid JSON
+	rpcInvalidRequest = -32600 // valid JSON, but not a valid request object
+)
+
+type mcpMessageKind int
+
+const (
+	mcpRequestMessage mcpMessageKind = iota
+	mcpNotification
+	mcpIgnored // a response: this server sends no requests, so none is expected
+	mcpInvalidRequest
+	mcpParseError
+)
+
+// parseMCPMessage classifies one line per JSON-RPC 2.0. Invalid JSON is a
+// parse error. Valid JSON that is not a request object (an array, a
+// scalar, null, an object without a string method, or an id that is not a
+// string or number) is an invalid request; errID is the request's id when
+// it could be read, else nil. MCP forbids a null id, so it is invalid too.
+// Batches (arrays) are not supported: MCP 2025-06-18 removed them.
+func parseMCPMessage(line []byte) (req MCPRequest, kind mcpMessageKind, errID any, errMessage string) {
+	if !json.Valid(line) {
+		return req, mcpParseError, nil, ""
+	}
+
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(line, &obj); err != nil || obj == nil {
+		if line[0] == '[' {
+			return req, mcpInvalidRequest, nil, "invalid request: batch requests are not supported"
+		}
+		return req, mcpInvalidRequest, nil, "invalid request: expected a JSON-RPC request object"
+	}
+
+	rawID, hasID := obj["id"]
+	id, idOK := decodeRPCID(rawID)
+	if hasID && idOK {
+		errID = id
+	}
+
+	rawMethod, hasMethod := obj["method"]
+	if !hasMethod {
+		_, hasResult := obj["result"]
+		_, hasError := obj["error"]
+		if hasResult || hasError {
+			return req, mcpIgnored, nil, ""
+		}
+		return req, mcpInvalidRequest, errID, "invalid request: missing method"
+	}
+	var method string
+	if err := json.Unmarshal(rawMethod, &method); err != nil {
+		return req, mcpInvalidRequest, errID, "invalid request: method must be a string"
+	}
+	if hasID && !idOK {
+		return req, mcpInvalidRequest, nil, "invalid request: id must be a string or a number"
+	}
+
+	_ = json.Unmarshal(obj["jsonrpc"], &req.JSONRPC)
+	req.Method = method
+	req.Params = obj["params"]
+	if !hasID {
+		return req, mcpNotification, nil, ""
+	}
+	req.ID = id
+	return req, mcpRequestMessage, nil, ""
+}
+
+// decodeRPCID reads a request id: a string, or a number kept as written so
+// large integer ids round-trip exactly.
+func decodeRPCID(raw json.RawMessage) (any, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var id any
+	if err := dec.Decode(&id); err != nil {
+		return nil, false
+	}
+	switch id.(type) {
+	case string, json.Number:
+		return id, true
+	default:
+		return nil, false
+	}
+}
+
 func serveMCP(r io.Reader, w io.Writer) error {
 	scanner := bufio.NewScanner(r)
 	// The default 64KB line cap aborts the server on one long JSON-RPC
@@ -70,14 +156,21 @@ func serveMCP(r io.Reader, w io.Writer) error {
 	s := &mcpSession{out: w}
 
 	for scanner.Scan() {
-		line := scanner.Bytes()
-
-		var req MCPRequest
-		if err := json.Unmarshal(line, &req); err != nil {
-			s.writeError(nil, -32700, "parse error")
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			// A blank line is not a message: nothing to answer.
 			continue
 		}
-		if req.ID == nil {
+
+		req, kind, errID, errMessage := parseMCPMessage(line)
+		switch kind {
+		case mcpParseError:
+			s.writeError(nil, rpcParseError, "parse error")
+			continue
+		case mcpInvalidRequest:
+			s.writeError(errID, rpcInvalidRequest, errMessage)
+			continue
+		case mcpNotification, mcpIgnored:
 			continue
 		}
 

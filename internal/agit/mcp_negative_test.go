@@ -143,20 +143,18 @@ func TestMCPInitializeNegotiatesVersion(t *testing.T) {
 	}
 }
 
+// Invalid JSON is a parse error (-32700) with a null id.
 func TestMCPMalformedInput(t *testing.T) {
 	testutil.InitRepo(t)
 
 	responses := runMCPExchange(t,
 		"this is not json\n"+
 			"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/\n"+
-			"[1,2,3]\n"+
-			"\"bare string\"\n"+
-			"42\n"+
-			"\n",
+			"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"} trailing\n",
 	)
 
-	if len(responses) != 6 {
-		t.Fatalf("want 6 parse-error responses, got %d", len(responses))
+	if len(responses) != 3 {
+		t.Fatalf("want 3 parse-error responses, got %d", len(responses))
 	}
 	for i, resp := range responses {
 		if code := mcpErrorCode(t, resp); code != -32700 {
@@ -165,6 +163,81 @@ func TestMCPMalformedInput(t *testing.T) {
 		if resp.ID != nil {
 			t.Errorf("input %d: parse error must carry null id, got %v", i, resp.ID)
 		}
+	}
+}
+
+// Valid JSON that is not a valid request object is an invalid request
+// (-32600), not a parse error. The id is echoed when it could be read.
+// Blank lines and responses (this server sends no requests) get no answer.
+func TestMCPInvalidRequests(t *testing.T) {
+	testutil.InitRepo(t)
+
+	cases := []struct {
+		line string
+		id   any
+	}{
+		{`[1,2,3]`, nil},
+		{`[]`, nil},
+		{`"bare string"`, nil},
+		{`42`, nil},
+		{`null`, nil},
+		{`true`, nil},
+		{`{}`, nil},
+		{`{"jsonrpc":"2.0","id":7}`, float64(7)},
+		{`{"jsonrpc":"2.0","id":"s8","method":42}`, "s8"},
+		{`{"jsonrpc":"2.0","id":null,"method":"ping"}`, nil},
+		{`{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}`, nil},
+		{`{"jsonrpc":"2.0","id":[1],"method":"ping"}`, nil},
+		{`{"jsonrpc":"2.0","id":true,"method":"ping"}`, nil},
+	}
+	var input strings.Builder
+	for _, c := range cases {
+		input.WriteString(c.line + "\n")
+		// Not messages: blank and whitespace-only lines, and responses.
+		input.WriteString("\n   \t\n")
+		input.WriteString(`{"jsonrpc":"2.0","id":99,"result":{}}` + "\n")
+		input.WriteString(`{"jsonrpc":"2.0","id":98,"error":{"code":-1,"message":"x"}}` + "\n")
+	}
+	input.WriteString(`{"jsonrpc":"2.0","id":"after","method":"ping"}` + "\n")
+
+	responses := runMCPExchange(t, input.String())
+
+	if len(responses) != len(cases)+1 {
+		t.Fatalf("want %d responses (one per invalid request, plus the ping), got %d: %+v", len(cases)+1, len(responses), responses)
+	}
+	for i, c := range cases {
+		resp := responses[i]
+		if code := mcpErrorCode(t, resp); code != -32600 {
+			t.Errorf("%s: want invalid request -32600, got %d", c.line, code)
+		}
+		if resp.ID != c.id {
+			t.Errorf("%s: response id %v, want %v", c.line, resp.ID, c.id)
+		}
+	}
+	if !strings.Contains(responses[1].Error.Message, "batch") {
+		t.Errorf("an array should be reported as an unsupported batch, got %q", responses[1].Error.Message)
+	}
+	last := responses[len(responses)-1]
+	if last.Error != nil || last.ID != "after" {
+		t.Errorf("the session must keep answering after invalid requests, got %+v", last)
+	}
+}
+
+// Request ids round-trip exactly, including integers beyond float64
+// precision.
+func TestMCPRequestIDRoundTripsExactly(t *testing.T) {
+	testutil.InitRepo(t)
+
+	var out bytes.Buffer
+	in := `{"jsonrpc":"2.0","id":9007199254740993,"method":"ping"}` + "\n" +
+		`{"jsonrpc":"2.0","id":"x-1","method":"ping"}` + "\n"
+	if err := serveMCP(strings.NewReader(in), &out); err != nil {
+		t.Fatal(err)
+	}
+	want := `{"jsonrpc":"2.0","id":9007199254740993,"result":{}}` + "\n" +
+		`{"jsonrpc":"2.0","id":"x-1","result":{}}` + "\n"
+	if out.String() != want {
+		t.Errorf("responses:\n%s\nwant:\n%s", out.String(), want)
 	}
 }
 
