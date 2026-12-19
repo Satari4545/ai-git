@@ -113,10 +113,11 @@ func printQuickstart() {
 	fmt.Println("agit is ready.")
 	fmt.Println()
 	fmt.Println("  Connect your agent:  " + mcpInstallSuggestion())
-	fmt.Println("  Commit with context: agit commit -m \"...\"")
 	if hint := postCommitHookHint(); hint != "" {
 		fmt.Println(hint)
 	}
+	fmt.Println("  Commit with context: git commit (with the hook) or agit commit -m \"...\"")
+	fmt.Println("  Ask why code exists: agit why <file>[:<line>]")
 	fmt.Println("  Share it:            agit push")
 	fmt.Println()
 	fmt.Println("Resume on a new session or machine: agit fetch && agit checkout <branch>")
