@@ -129,7 +129,7 @@ restored checkout context, `/agit:why <file>[:<line>]`, and a skill that has
 Claude call `get_context_for_files` before editing and `record_context`
 before committing. It runs the `agit` on your `PATH` and doesn't include it.
 
-```sh
+```text
 npm install -g agentic-git                  # in your shell
 /plugin marketplace add Satari4545/ai-git   # in Claude Code
 /plugin install agit@ai-git
