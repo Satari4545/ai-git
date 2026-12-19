@@ -91,7 +91,7 @@ func TestContextSummaryMarkdown(t *testing.T) {
 		"_note not pushed_",
 		"harden \\| escape",
 		"@&#8203;alice",
-		redactToken,
+		mdInline(redactToken), // renders as the plain marker
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("markdown missing %q:\n%s", want, md)
@@ -163,6 +163,136 @@ func TestParseSummaryArgs(t *testing.T) {
 	for _, args := range [][]string{nil, {"--json"}, {"a..b", "c..d"}, {"a..b", "--html"}} {
 		if _, _, err := parseSummaryArgs(args); err == nil {
 			t.Errorf("parseSummaryArgs(%v): want error", args)
+		}
+	}
+}
+
+// hostileText is note text a fork contributor could write to abuse the
+// bot comment: mentions, entity and backslash tricks, HTML that would
+// close the <details> block, links, images, issue references, autolinks,
+// math, a fenced code block, and a bidirectional override.
+var hostileText = []string{
+	"ping @alice and @org/team",
+	"&#64;bob &lt;b&gt;",
+	`\| breaks the table \`,
+	"</details><img src=x onerror=alert(1)><details>",
+	"<!-- agit-context -->",
+	"```\nfenced\n```",
+	"[click](https://evil.example/login) ![pixel](https://evil.example/p.png)",
+	"see #1, GH-2, owner/repo#3 and https://github.com/o/r/issues/4",
+	"www.evil.example and WWW.EVIL.EXAMPLE",
+	"$$\\huge{x}$$",
+	"safe\u202eetirw",
+}
+
+func TestContextSummaryMarkdownNeutralizesHostileNotes(t *testing.T) {
+	p := setupPRRepo(t)
+	subject := "fix | <b>bold</b> @carol #42"
+	testutil.StageFile(t, p.dir, "evil.go", "package x // evil")
+	testutil.RunGit(t, p.dir, "commit", "-q", "-m", subject)
+	head := strings.TrimSpace(testutil.RunGit(t, p.dir, "rev-parse", "HEAD"))
+	addAgitNote(t, p.dir, head, carryTestNote(t, "ctx_sha256:evil", strings.Join(hostileText, " "),
+		"2026-01-09T00:00:00Z", hostileText, hostileText, hostileText))
+
+	s, err := BuildPRContextSummary(p.base + ".." + head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	md := s.Markdown()
+
+	if strings.Count(md, "<details>") != 1 || strings.Count(md, "</details>") != 1 || strings.Count(md, summaryMarker) != 1 {
+		t.Errorf("hostile text changed the comment's structure:\n%s", md)
+	}
+	for _, leak := range []string{
+		"@alice", "@org", "@carol", "&#64;", "<img", "<b>", "[click](", "[pixel](",
+		"#1", "GH-2", "#3", "#42", "https://", "www.", "WWW.", "$$", "```", "\u202e",
+	} {
+		if strings.Contains(md, leak) {
+			t.Errorf("markdown contains %q:\n%s", leak, md)
+		}
+	}
+	for _, want := range []string{"@&#8203;alice", "&amp;#&#8203;64;bob", `\\\| breaks the table \\`, "#&#8203;1", "GH&#8203;-2", "https:&#8203;//", "www&#8203;.evil", `\$\$`, "\\`\\`\\`", `\[click\](`, `!\[pixel\](`} {
+		if !strings.Contains(md, want) {
+			t.Errorf("markdown missing escaped form %q:\n%s", want, md)
+		}
+	}
+	for _, line := range strings.Split(md, "\n") {
+		if !strings.HasPrefix(line, "| `") {
+			continue
+		}
+		if cells := countUnescaped(line, '|'); cells != 5 {
+			t.Errorf("table row must have 4 cells, got %d separators: %q", cells, line)
+		}
+	}
+}
+
+// countUnescaped counts occurrences of c not preceded by an odd run of
+// backslashes (which is how Markdown reads them).
+func countUnescaped(s string, c byte) int {
+	n := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] != c {
+			continue
+		}
+		slashes := 0
+		for j := i - 1; j >= 0 && s[j] == '\\'; j-- {
+			slashes++
+		}
+		if slashes%2 == 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// TestMdInlineInvariants checks the escaping rules on many generated
+// strings built from the characters that matter.
+func TestMdInlineInvariants(t *testing.T) {
+	alphabet := []string{"a", "Z", "1", " ", "\n", "\\", "`", "|", "[", "]", "$", "<", ">", "&", "@", "#", ":", "/", "w", "W", ".", "G", "H", "-", "!", "(", ")", "*", "_", "\u202e", "\x00", "é", "&#64;", "://", "www.", "GH-"}
+	seed := uint32(1)
+	next := func(n int) int {
+		seed = seed*1664525 + 1013904223
+		return int(seed>>8) % n
+	}
+	for iter := 0; iter < 5000; iter++ {
+		var in strings.Builder
+		for k := next(24); k >= 0; k-- {
+			in.WriteString(alphabet[next(len(alphabet))])
+		}
+		out := mdInline(in.String())
+		fail := func(why string) { t.Fatalf("%s\n in: %q\nout: %q", why, in.String(), out) }
+
+		if strings.ContainsAny(out, "\n\r<>\x00\u202e") {
+			fail("newline, raw angle bracket, control, or bidi character in output")
+		}
+		for _, c := range []byte("|`[]$") {
+			if countUnescaped(out, c) != 0 {
+				fail("unescaped " + string(c))
+			}
+		}
+		for i := 0; i < len(out); i++ {
+			rest := out[i:]
+			switch out[i] {
+			case '&':
+				if !strings.HasPrefix(rest, "&lt;") && !strings.HasPrefix(rest, "&gt;") && !strings.HasPrefix(rest, "&amp;") && !strings.HasPrefix(rest, zwsp) {
+					fail("bare & that could start an entity")
+				}
+			case '@':
+				if !strings.HasPrefix(rest[1:], zwsp) {
+					fail("@ not followed by a zero-width space")
+				}
+			}
+		}
+		if strings.Contains(out, "://") || strings.Contains(strings.ToLower(out), "www.") || strings.Contains(strings.ToLower(out), "gh-") {
+			fail("autolink or issue-reference prefix survived")
+		}
+		for i := 0; i+1 < len(out); i++ {
+			if out[i] == '#' && startsAlnum(out[i+1:]) && !strings.HasPrefix(out[:i+1], "&") {
+				// "#" inside our own "&#8203;" is preceded by "&".
+				if i == 0 || out[i-1] != '&' {
+					fail("# directly before a letter or digit")
+				}
+			}
 		}
 	}
 }
