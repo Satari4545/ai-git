@@ -286,8 +286,10 @@ questions, and some can be used together.
 - **[Agent Trace](https://agent-trace.dev/)** is an open RFC specification
   (v0.1.0) for a vendor-neutral format that attributes code ranges to human
   or AI contributors and links them to conversations. It's a data format,
-  not a tool. ai-git doesn't implement Agent Trace. Its schema records
-  rationale, not attribution.
+  not a tool. ai-git's own schema records rationale, not attribution, but
+  `agit context export` writes its notes as Agent Trace records, so tools
+  that read the format can read them. See
+  [docs/commands.md](docs/commands.md#sharing-and-merging).
 
 ## Documentation
 
