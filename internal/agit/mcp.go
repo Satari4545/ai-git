@@ -145,7 +145,7 @@ func serveMCP(r io.Reader, w io.Writer) error {
 					},
 					{
 						"name":        "get_context_status",
-						"description": "Read active agent context freshness and Git state.",
+						"description": "Read active agent context freshness, whether it was already attached to a commit (activeContextConsumed: record new context before the next commit), and Git state.",
 						"inputSchema": map[string]any{
 							"type":       "object",
 							"properties": map[string]any{},

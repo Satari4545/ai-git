@@ -12,6 +12,11 @@ import (
 	"github.com/Satari4545/ai-git/internal/state"
 )
 
+// commitInProgressEnv is set on the `git commit` child of `agit commit`.
+// The post-commit hook skips when it sees it, because agit commit attaches
+// its own note (with the trailer) right after git commit returns.
+const commitInProgressEnv = "AGIT_COMMIT_IN_PROGRESS"
+
 func Commit(args []string) error {
 	quiet := hasAgitFlag(args, "--quiet")
 
@@ -27,9 +32,27 @@ func Commit(args []string) error {
 		fmt.Println("agit: refreshed agent context from provider")
 	}
 
-	agentCtx, hasAgentCtx, err := LoadAgentContext()
+	agentCtx, hasAgentCtx, ctxDigest, err := loadAgentContextWithDigest()
 	if err != nil {
 		return err
+	}
+
+	commitArgs := stripAgitArgs(args)
+
+	// Context already attached to a commit is not reused: treat it like
+	// missing context. Exceptions: the provider just refreshed it, or this
+	// is --amend of the very commit that consumed it (the amended commit
+	// replaces that commit, so it inherits its context).
+	if hasAgentCtx && !refreshedCtx {
+		if marker, consumed := contextConsumption(ctxDigest); consumed && !amendsConsumingCommit(commitArgs, marker) {
+			if !hasAgitFlag(args, "--allow-missing-context") {
+				return fmt.Errorf("agent context was already attached to commit %s. Record new context for this commit (MCP record_context or 'agit mcp record-context ...') or commit with '--allow-missing-context'", shortSHA(marker.ConsumedBy))
+			}
+			if !quiet {
+				fmt.Printf("agit: active agent context was already attached to %s; committing without agent context\n", shortSHA(marker.ConsumedBy))
+			}
+			agentCtx, hasAgentCtx = nil, false
+		}
 	}
 
 	if !hasAgentCtx && !hasAgitFlag(args, "--allow-missing-context") {
@@ -42,9 +65,8 @@ func Commit(args []string) error {
 		}
 	}
 
-	commitArgs := stripAgitArgs(args)
-
-	if !hasCommitMessage(commitArgs) && hasAgentCtx && agentCtx.CommitMessageSuggestion != "" {
+	msgArgs := parseCommitMessageArgs(commitArgs)
+	if !msgArgs.hasMessageSource() && hasAgentCtx && agentCtx.CommitMessageSuggestion != "" {
 		commitArgs = append(commitArgs, "-m", agentCtx.CommitMessageSuggestion)
 	}
 
@@ -69,26 +91,67 @@ func Commit(args []string) error {
 
 	commitArgs, includedContextID := appendContextIDTrailer(commitArgs, contextID)
 
-	notePayload := map[string]any{
-		"contextID":  contextID,
-		"logicState": json.RawMessage(rawState),
-	}
-
-	if hasAgentCtx {
-		notePayload["agentContext"] = agentCtx
-	}
-
 	if !quiet {
 		fmt.Println("agit: creating Git commit")
 	}
 
-	if err := gitwrap.Run(append([]string{"commit"}, commitArgs...)...); err != nil {
+	if err := gitwrap.RunWithEnv([]string{commitInProgressEnv + "=1"}, append([]string{"commit"}, commitArgs...)...); err != nil {
 		return err
 	}
 
 	head, err := gitwrap.Output("rev-parse", "HEAD")
 	if err != nil {
 		return err
+	}
+
+	if !quiet {
+		fmt.Println("agit: attaching context note")
+	}
+
+	if err := attachContextNote(head, contextID, rawState, agentCtx, attachedByAgitCommit, true); err != nil {
+		return err
+	}
+
+	fmt.Println("agit: attached context note")
+	if includedContextID {
+		fmt.Println("agit: embedded context ID in commit message")
+	}
+	fmt.Println("agit: ContextID:", contextID)
+
+	if hasAgentCtx {
+		if err := markContextConsumed(ctxDigest, agentCtx, head, contextID, attachedByAgitCommit); err != nil {
+			fmt.Fprintf(os.Stderr, "agit: warning: could not mark agent context as used: %v\n", err)
+		}
+	}
+
+	return nil
+}
+
+// amendsConsumingCommit reports whether commitArgs amend HEAD and HEAD is
+// the commit that consumed the active context.
+func amendsConsumingCommit(commitArgs []string, marker *consumedContextMarker) bool {
+	if !hasAgitFlag(commitArgs, "--amend") {
+		return false
+	}
+	head, err := gitwrap.OutputQuiet("rev-parse", "HEAD")
+	return err == nil && head != "" && head == marker.ConsumedBy
+}
+
+// attachContextNote writes the AGIT note for commit. It is the single note
+// writer shared by `agit commit` and the post-commit hook, so both produce
+// the same payload shape: contextID, logicState, optional agentContext, and
+// attachedBy naming the path that wrote it. force overwrites an existing
+// note; the hook never forces.
+func attachContextNote(commit, contextID string, logicState []byte, agentCtx *AgentContext, attachedBy string, force bool) error {
+	notePayload := map[string]any{
+		"contextID":  contextID,
+		"logicState": json.RawMessage(logicState),
+	}
+	if agentCtx != nil {
+		notePayload["agentContext"] = agentCtx
+	}
+	if attachedBy != "" {
+		notePayload["attachedBy"] = attachedBy
 	}
 
 	noteBytes, err := json.MarshalIndent(notePayload, "", "  ")
@@ -103,27 +166,19 @@ func Commit(args []string) error {
 	defer os.Remove(tmp.Name())
 
 	if _, err := tmp.Write(noteBytes); err != nil {
+		tmp.Close()
 		return err
 	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
 
-	if !quiet {
-		fmt.Println("agit: attaching context note")
+	args := []string{"notes", "--ref=agit", "add"}
+	if force {
+		args = append(args, "-f")
 	}
-
-	if err := gitwrap.Run("notes", "--ref=agit", "add", "-f", "-F", tmp.Name(), head); err != nil {
-		return err
-	}
-
-	fmt.Println("agit: attached context note")
-	if includedContextID {
-		fmt.Println("agit: embedded context ID in commit message")
-	}
-	fmt.Println("agit: ContextID:", contextID)
-
-	return nil
+	args = append(args, "-F", tmp.Name(), commit)
+	return gitwrap.Run(args...)
 }
 
 func DebugHEAD() error {
@@ -216,22 +271,117 @@ func stripAgitArgs(args []string) []string {
 	return out
 }
 
-func hasCommitMessage(args []string) bool {
-	for i, a := range args {
-		if a == "-m" || a == "--message" {
-			return i+1 < len(args)
-		}
+// commitMessageArgs is what a git commit argument list says about the
+// commit message.
+type commitMessageArgs struct {
+	messages      []string // -m/--message values, in order
+	fromFile      bool     // -F/--file
+	reusesMessage bool     // -C/-c/--reuse-message/--reedit-message
+}
 
-		if strings.HasPrefix(a, "-m") && len(a) > 2 {
-			return true
-		}
+// hasMessageSource reports whether git will take the message from the
+// arguments, so agit must not add its suggested -m (git also rejects -m
+// combined with -F/-C/-c).
+func (p commitMessageArgs) hasMessageSource() bool {
+	return len(p.messages) > 0 || p.fromFile || p.reusesMessage
+}
 
-		if strings.HasPrefix(a, "--message=") {
-			return true
+// Short options of git commit that take a value. Required values come
+// from the rest of the cluster or, when the cluster ends there, from the
+// next argument; optional values (-u<mode>, -S<keyid>) only from the rest
+// of the cluster.
+const (
+	commitShortRequiredValue = "mFCct"
+	commitShortOptionalValue = "uS"
+)
+
+// Long options of git commit whose required value may be the next argument.
+var commitLongRequiredValue = map[string]bool{
+	"message":            true,
+	"file":               true,
+	"reuse-message":      true,
+	"reedit-message":     true,
+	"author":             true,
+	"date":               true,
+	"fixup":              true,
+	"squash":             true,
+	"template":           true,
+	"cleanup":            true,
+	"trailer":            true,
+	"pathspec-from-file": true,
+}
+
+// parseCommitMessageArgs parses commit args the way git's parse-options
+// does for the message options: short options may be clustered
+// (-am msg, -sm msg, -amsg), and the first option in a cluster that takes
+// a value consumes the rest of the cluster as that value, or the next
+// argument when the cluster ends there. Parsing stops at "--".
+func parseCommitMessageArgs(args []string) commitMessageArgs {
+	var p commitMessageArgs
+
+	record := func(option string, value string) {
+		switch option {
+		case "m", "message":
+			p.messages = append(p.messages, value)
+		case "F", "file":
+			p.fromFile = true
+		case "C", "c", "reuse-message", "reedit-message":
+			p.reusesMessage = true
 		}
 	}
 
-	return false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+
+		if strings.HasPrefix(a, "--") {
+			name, value, hasValue := strings.Cut(a[2:], "=")
+			if !hasValue && commitLongRequiredValue[name] {
+				if i+1 >= len(args) {
+					break
+				}
+				i++
+				value, hasValue = args[i], true
+			}
+			if hasValue {
+				record(name, value)
+			}
+			continue
+		}
+
+		if len(a) < 2 || a[0] != '-' {
+			continue
+		}
+
+		cluster := a[1:]
+		for j := 0; j < len(cluster); j++ {
+			c := cluster[j]
+			if strings.IndexByte(commitShortOptionalValue, c) >= 0 {
+				break
+			}
+			if strings.IndexByte(commitShortRequiredValue, c) < 0 {
+				continue
+			}
+			value := cluster[j+1:]
+			if value == "" {
+				if i+1 >= len(args) {
+					return p
+				}
+				i++
+				value = args[i]
+			}
+			record(string(c), value)
+			break
+		}
+	}
+
+	return p
+}
+
+func hasCommitMessage(args []string) bool {
+	return len(parseCommitMessageArgs(args).messages) > 0
 }
 
 func appendContextIDTrailer(args []string, contextID string) ([]string, bool) {
@@ -243,40 +393,13 @@ func appendContextIDTrailer(args []string, contextID string) ([]string, bool) {
 }
 
 func hasCommitMessageFile(args []string) bool {
-	for i, a := range args {
-		if a == "-F" || a == "--file" {
-			return i+1 < len(args)
-		}
-
-		if strings.HasPrefix(a, "-F") && len(a) > 2 {
-			return true
-		}
-
-		if strings.HasPrefix(a, "--file=") {
-			return true
-		}
-	}
-
-	return false
+	return parseCommitMessageArgs(args).fromFile
 }
 
 func extractCommitMessage(args []string) string {
-	for i, a := range args {
-		if a == "-m" || a == "--message" {
-			if i+1 < len(args) {
-				return args[i+1]
-			}
-		}
-
-		if strings.HasPrefix(a, "-m") && len(a) > 2 {
-			return strings.TrimPrefix(a, "-m")
-		}
-
-		if strings.HasPrefix(a, "--message=") {
-			return strings.TrimPrefix(a, "--message=")
-		}
+	if messages := parseCommitMessageArgs(args).messages; len(messages) > 0 {
+		return messages[0]
 	}
-
 	return ""
 }
 
@@ -286,6 +409,10 @@ func errorhandler(err error) {
 		os.Exit(1)
 	}
 }
+
+// contextFreshnessWindow is how long recorded agent context may be attached
+// to a commit without --allow-stale-context.
+const contextFreshnessWindow = 10 * time.Minute
 
 func validateContextFreshness(ctx *AgentContext, args []string) error {
 	if hasAgitFlag(args, "--allow-stale-context") {
@@ -301,10 +428,9 @@ func validateContextFreshness(ctx *AgentContext, args []string) error {
 		return fmt.Errorf("invalid agent context createdAt timestamp: %s", ctx.CreatedAt)
 	}
 
-	maxAge := 10 * time.Minute
 	age := time.Since(createdAt)
 
-	if age > maxAge {
+	if age > contextFreshnessWindow {
 		return fmt.Errorf(
 			"agent context is stale (%s old). Refresh it with 'agit mcp record-context ...' or commit with '--allow-stale-context'",
 			age.Round(time.Minute),

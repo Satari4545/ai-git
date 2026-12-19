@@ -93,6 +93,20 @@ func main() {
 			fmt.Fprintln(os.Stderr, "agit bridge error:", err)
 			os.Exit(1)
 		}
+	case "hooks":
+		if err := agit.Hooks(args); err != nil {
+			fmt.Fprintln(os.Stderr, "agit hooks error:", err)
+			os.Exit(1)
+		}
+	case "hook":
+		// `agit hook post-commit` is run by the installed hook and always
+		// exits 0 so it can never fail a commit. Anything else is git's
+		// own `git hook` command.
+		if len(args) > 0 && args[0] == "post-commit" {
+			agit.HookPostCommit()
+		} else if err := gitwrap.RunPassthrough(os.Args[1:]...); err != nil {
+			os.Exit(1)
+		}
 	case "config":
 		if err := agit.Config(args); err != nil {
 			fmt.Fprintln(os.Stderr, "agit config error:", err)
@@ -160,6 +174,7 @@ Usage:
   agit bridge list
   agit bridge <agent> install
   agit bridge <agent> session set <id>|get|unset|list
+  agit hooks install|uninstall|status
   agit config checkout-feed enable|disable|prompt|status
   agit config context-timeout <seconds>
   agit config context-provider set <command>
@@ -183,6 +198,8 @@ Commands:
   context carry       Copy context notes from a range onto a squash/rebase merge commit.
   context summary     Summarize a range's context (e.g. a PR) as Markdown or JSON.
   bridge              Configure provider bridges for coding agents.
+  hooks               Manage the post-commit hook that lets plain git commit attach context.
+  hook post-commit    Run by the installed hook; attaches fresh, unused context to HEAD.
   config              Configure AGIT behavior for this repo.
   push                Push Git commits, then push AGIT Git notes.
   fetch               Fetch Git refs, then fetch AGIT Git notes.

@@ -59,6 +59,37 @@ func Capture(intent string) (*LogicDelta, string, []byte, error) {
 	status, _ := gitText("status", "--short")
 	diffstat, _ := gitText("diff", "--cached", "--stat")
 
+	return buildDelta(intent, files, status, diffstat)
+}
+
+// CaptureCommit captures the logic delta of an existing commit instead of
+// the staged index. A post-commit hook runs after the index has been
+// committed, so the staged view Capture reads is already empty there; the
+// file list and diffstat come from the commit itself (first parent for
+// merges, the full tree for a root commit). Like Capture it records file
+// names and a diffstat only, never diff content.
+func CaptureCommit(intent string, rev string) (*LogicDelta, string, []byte, error) {
+	base := commitDiffBase(rev)
+	files, _ := gitLines(append(append([]string{}, base...), "--name-only")...)
+	diffstat, _ := gitText(append(append([]string{}, base...), "--stat")...)
+	// --no-optional-locks: never contend for the index lock from a hook.
+	status, _ := gitText("--no-optional-locks", "status", "--short")
+
+	return buildDelta(intent, files, status, diffstat)
+}
+
+// commitDiffBase returns the diff-tree invocation comparing rev with its
+// first parent. Plain diff-tree prints nothing for merge commits, so
+// merges compare against rev^1 explicitly.
+func commitDiffBase(rev string) []string {
+	parents, _ := gitText("rev-list", "--parents", "-n", "1", rev)
+	if len(strings.Fields(parents)) > 2 {
+		return []string{"diff-tree", "-r", rev + "^1", rev}
+	}
+	return []string{"diff-tree", "--no-commit-id", "-r", "--root", rev}
+}
+
+func buildDelta(intent string, files []string, status string, diffstat string) (*LogicDelta, string, []byte, error) {
 	prompt := os.Getenv("AGIT_SYSTEM_PROMPT")
 	if prompt == "" {
 		prompt = "unknown"

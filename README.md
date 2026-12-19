@@ -101,6 +101,35 @@ agit commit
 
 When a context provider is configured, `agit commit` asks that provider for fresh agent context before creating the commit. The provider must print JSON to stdout. ai-git saves that context, uses the suggested message when no commit message is provided, appends an `Agit-Context-ID` trailer when possible, and stores the full payload as a Git note.
 
+Recorded context is attached to one commit only. After a commit consumes it,
+the next commit needs new context (`record_context`), or
+`agit commit --allow-missing-context`; `agit context status` shows
+`Consumed: true` until then. `agit commit --amend` of the commit that consumed
+it may reuse it.
+
+### Plain `git commit`
+
+Agents and people often run plain `git commit`. Install the post-commit hook so
+those commits get context too:
+
+```sh
+agit hooks install     # also: agit hooks status, agit hooks uninstall
+```
+
+After each commit the hook attaches the active context as a note on `HEAD`, but
+only when that context is fresh (recorded in the last 10 minutes) and not yet
+used by another commit. It writes no trailer, never amends the commit, never
+calls the agent provider, and never fails or blocks the commit. Commits made
+through `agit commit` are skipped by the hook, because `agit commit` attaches
+its own note.
+
+The hook lives in the directory git uses for hooks, so `core.hooksPath` and
+linked worktrees work. An existing sh `post-commit` hook keeps its content:
+agit adds a block marked `# >>> agit >>>` / `# <<< agit <<<`, and
+`agit hooks uninstall` removes only that block. agit will not edit a hook
+written in another language. Call `agit hook post-commit` from that hook
+yourself, or from your hook manager (Husky, lefthook). Ignore its exit status.
+
 Configure a context provider:
 
 ```sh

@@ -70,6 +70,7 @@ func setupHealthyDoctorRepo(t *testing.T) string {
 	testutil.RunGit(t, dir, "commit", "--allow-empty", "-m", "test")
 	sha := strings.TrimSpace(testutil.RunGit(t, dir, "rev-parse", "HEAD"))
 	testutil.RunGit(t, dir, "update-ref", NotesRef, sha)
+	installTestPostCommitHook(t)
 
 	stateDir := filepath.Join(dir, ".agit", "state")
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
@@ -97,6 +98,7 @@ func TestDoctorHealthyRepo(t *testing.T) {
 		"[PASS] bridge configured",
 		"[PASS] bridge CLI on PATH",
 		"[PASS] MCP server installed",
+		"[PASS] post-commit hook",
 		"[PASS] local agit notes",
 		"[PASS] restored checkout context",
 	} {
@@ -142,6 +144,7 @@ func TestDoctorMissingRefspecWarns(t *testing.T) {
 		"[WARN] agit init (notes refspec)",
 		"run `agit init`",
 		"[WARN] MCP server installed",
+		"[WARN] post-commit hook",
 		"agit mcp install codex",
 		"[WARN] local agit notes",
 		"[WARN] restored checkout context",
