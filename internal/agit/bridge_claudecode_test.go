@@ -282,6 +282,73 @@ func TestBridgeDispatchClaudeCodeHook(t *testing.T) {
 	}
 }
 
+// TestClaudeCodePluginHookDefersToNativeHook: the plugin's copy of the hook
+// (--plugin) injects the same summary as the native hook, and stays silent
+// while `agit bridge claude-code install` has the native hook registered,
+// so a session never gets the summary twice.
+func TestClaudeCodePluginHookDefersToNativeHook(t *testing.T) {
+	dir := testutil.InitRepo(t)
+	home := t.TempDir()
+	testutil.SetHome(t, home)
+
+	head := testutil.CommitFile(t, dir, "feat.go", "package x", "feature work")
+	addAgitNote(t, dir, head, testCheckoutNote)
+	if _, err := RestoreHEADContext(); err != nil {
+		t.Fatalf("RestoreHEADContext failed: %v", err)
+	}
+	runHook := func(args ...string) string {
+		t.Helper()
+		return captureStdout(t, func() {
+			if err := Bridge(append([]string{"claude-code", "hook"}, args...)); err != nil {
+				t.Fatalf("hook %q failed: %v", args, err)
+			}
+		})
+	}
+
+	native := runHook()
+	if !strings.Contains(native, "work on feature branch") {
+		t.Fatalf("native hook output missing intent:\n%s", native)
+	}
+	if got := runHook("--plugin"); got != native {
+		t.Errorf("plugin hook without the native hook = %q, want the native output %q", got, native)
+	}
+	// Unknown arguments are ignored (forward compatibility with newer plugins).
+	if got := runHook("--plugin", "--future-flag"); got != native {
+		t.Errorf("plugin hook with an unknown flag = %q, want %q", got, native)
+	}
+
+	// Settings that do not register the native hook change nothing.
+	settingsPath := filepath.Join(home, ".claude", "settings.json")
+	for _, settings := range []string{
+		`not json`,
+		`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}`,
+		`{"hooks":"oops"}`,
+	} {
+		testutil.WriteFile(t, settingsPath, settings)
+		if got := runHook("--plugin"); got != native {
+			t.Errorf("plugin hook with settings %s = %q, want the summary", settings, got)
+		}
+	}
+
+	b, err := GetBridge("claude-code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, settingsPath, `{"theme":"dark"}`)
+	if err := b.Install(); err != nil {
+		t.Fatalf("Install failed: %v", err)
+	}
+	if !claudeCodeNativeHookInstalled() {
+		t.Fatal("claudeCodeNativeHookInstalled = false after Install")
+	}
+	if got := runHook("--plugin"); got != "" {
+		t.Errorf("plugin hook with the native hook registered must print nothing, got:\n%s", got)
+	}
+	if got := runHook(); got != native {
+		t.Errorf("native hook output changed after install: %q", got)
+	}
+}
+
 func TestActiveBridgeClaudeCode(t *testing.T) {
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "config", "agit.bridge", "claude-code")

@@ -85,7 +85,7 @@ agit bridge <agent> install                   # set agit.contextCommand and agit
 agit bridge <agent> provider                  # ask the agent for context JSON and print it
 agit bridge <agent> feed                      # deliver .agit/state/checkout.json to the agent now
 agit bridge <agent> session set <id>|get|unset|list
-agit bridge claude-code hook                  # entry point of the Claude Code SessionStart hook
+agit bridge claude-code hook [--plugin]       # entry point of the Claude Code SessionStart hook
 ```
 
 Without a bridge, agit never runs an agent CLI: `agit checkout` restores the
@@ -99,7 +99,10 @@ context but feeds nothing.
   contexts), redacted and capped at 8,000 characters to stay under Claude
   Code's 10,000-character hook limit. It prints nothing when no context was
   restored. `claude-code feed` writes the same summary to
-  `.agit/state/claude-code-feed.md`.
+  `.agit/state/claude-code-feed.md`. The [Claude Code plugin](../README.md#claude-code-plugin)
+  runs `claude-code hook --plugin`, which prints nothing while the native
+  hook is registered in `~/.claude/settings.json`, so a session gets the
+  summary once.
 - `session` subcommands work for `codex`, `cursor`, `gemini`, `opencode`, and
   `pi`. `session list` is supported for `codex` and `pi` only.
 - Feed session choice:
