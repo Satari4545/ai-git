@@ -55,9 +55,9 @@ type CodeReality struct {
 }
 
 func Capture(intent string) (*LogicDelta, string, []byte, error) {
-	files, _ := gitLines("diff", "--name-only", "--cached")
-	status, _ := gitText("status", "--short")
-	diffstat, _ := gitText("diff", "--cached", "--stat")
+	files, _ := gitPaths("diff", "--name-only", "--cached")
+	status, _ := gitText(unquotedPaths("status", "--short")...)
+	diffstat, _ := gitText(unquotedPaths("diff", "--cached", "--stat")...)
 
 	return buildDelta(intent, files, status, diffstat)
 }
@@ -70,10 +70,10 @@ func Capture(intent string) (*LogicDelta, string, []byte, error) {
 // names and a diffstat only, never diff content.
 func CaptureCommit(intent string, rev string) (*LogicDelta, string, []byte, error) {
 	base := commitDiffBase(rev)
-	files, _ := gitLines(append(append([]string{}, base...), "--name-only")...)
-	diffstat, _ := gitText(append(append([]string{}, base...), "--stat")...)
+	files, _ := gitPaths(append(append([]string{}, base...), "--name-only")...)
+	diffstat, _ := gitText(unquotedPaths(append(append([]string{}, base...), "--stat")...)...)
 	// --no-optional-locks: never contend for the index lock from a hook.
-	status, _ := gitText("--no-optional-locks", "status", "--short")
+	status, _ := gitText(unquotedPaths("--no-optional-locks", "status", "--short")...)
 
 	return buildDelta(intent, files, status, diffstat)
 }
@@ -146,10 +146,26 @@ func gitText(args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-func gitLines(args ...string) ([]string, error) {
-	txt, err := gitText(args...)
-	if txt == "" {
-		return []string{}, err
+// unquotedPaths prefixes git args with core.quotePath=false, so text git
+// prints for people (status, diffstat) shows non-ASCII file names as they
+// are instead of as octal escapes.
+func unquotedPaths(args ...string) []string {
+	return append([]string{"-c", "core.quotePath=false"}, args...)
+}
+
+// gitPaths runs a git command that lists file names and returns them
+// verbatim. Without -z git C-quotes names holding non-ASCII characters,
+// quotes or control characters ("src/\303\274.go", with the quotes), and
+// those escaped strings would be recorded as active files. args[0] is the
+// git subcommand; -z goes right after it.
+func gitPaths(args ...string) ([]string, error) {
+	zargs := append([]string{args[0], "-z"}, args[1:]...)
+	out, err := exec.Command("git", zargs...).Output()
+	paths := []string{}
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p != "" {
+			paths = append(paths, p)
+		}
 	}
-	return strings.Split(txt, "\n"), err
+	return paths, err
 }

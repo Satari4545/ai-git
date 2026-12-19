@@ -76,6 +76,50 @@ func TestCaptureEmptyIntent(t *testing.T) {
 	}
 }
 
+// Git C-quotes non-ASCII file names in its default output
+// ("src/\303\274.go", quotes included); capture must record the real names,
+// which every reader (why, history, get_history) shows to agents.
+func TestCaptureRecordsUnquotedFileNames(t *testing.T) {
+	const spaced, unicode = "docs/design notes.md", "src/ünïcødé/日本語.go"
+	dir := testutil.InitRepo(t)
+	testutil.StageFile(t, dir, spaced, "# notes\n")
+	testutil.StageFile(t, dir, unicode, "package mod\n")
+
+	check := func(name string, delta *LogicDelta) {
+		t.Helper()
+		for _, want := range []string{spaced, unicode} {
+			found := false
+			for _, f := range delta.CodeReality.ActiveFiles {
+				found = found || f == want
+			}
+			if !found {
+				t.Errorf("%s: ActiveFiles = %q, missing %q", name, delta.CodeReality.ActiveFiles, want)
+			}
+		}
+		for _, r := range delta.MCP.Resources {
+			if strings.Contains(r.Name, `\3`) || strings.HasPrefix(r.Name, `"`) {
+				t.Errorf("%s: resource name %q is C-quoted", name, r.Name)
+			}
+		}
+		if strings.Contains(delta.CodeReality.GitStatus+delta.CodeReality.DiffStat, `\3`) {
+			t.Errorf("%s: status/diffstat escape non-ASCII names:\n%s\n%s", name, delta.CodeReality.GitStatus, delta.CodeReality.DiffStat)
+		}
+	}
+
+	staged, _, _, err := Capture("unicode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("Capture", staged)
+
+	testutil.RunGit(t, dir, "commit", "-qm", "unicode")
+	committed, _, _, err := CaptureCommit("unicode", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("CaptureCommit", committed)
+}
+
 func TestCaptureNoStagedChanges(t *testing.T) {
 	testutil.InitRepo(t)
 
