@@ -124,7 +124,7 @@ func TestTeamHandoff(t *testing.T) {
 	}
 
 	// Push code and notes.
-	mustContain(t, "agit push", alice.mustAgit(a, "push", "-u", "origin", "feature/auth").stdout, "agit: pushed code and logic notes")
+	mustContain(t, "agit push", alice.mustAgit(a, "push", "-u", "origin", "feature/auth").stdout, "agit: pushed agit notes to origin")
 	remoteNotes := alice.git(root, "--git-dir", remote, "notes", "--ref=agit", "list")
 	mustContain(t, "remote notes", remoteNotes, c1, c2)
 
@@ -229,11 +229,6 @@ func TestPushBeforeAnyNotes(t *testing.T) {
 	u.commitFile(repo, "README.md", "# app\n", "seed")
 
 	r := u.agit(repo, "push", "-u", "origin", "main")
-	if r.code != 0 && strings.Contains(r.stderr, "src refspec refs/notes/agit does not match any") {
-		// The code push succeeds, then pushing the missing notes ref fails
-		// the command. push.go belongs to fix/notes-sync-no-overwrite.
-		t.Skip("open bug: agit push exits 1 when no local agit notes exist yet (push.go is reworked on fix/notes-sync-no-overwrite)")
-	}
 	if r.code != 0 {
 		t.Fatalf("first agit push failed:\n%s", r)
 	}

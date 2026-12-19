@@ -23,7 +23,7 @@ func TestOnboarding(t *testing.T) {
 	repo := u.clone(remote, filepath.Join(root, "app"))
 
 	help := u.mustAgit(repo, "--help").stdout
-	mustContain(t, "agit --help", help, "agit init", "agit why", "agit mcp serve", "agit hooks install", "Any unknown command is passed through to git.")
+	mustContain(t, "agit --help", help, "agit init", "agit why", "agit mcp serve", "agit hooks install", "passed through to git")
 	for _, args := range [][]string{{"-h"}, {"help"}, {}} {
 		if got := u.mustAgit(repo, args...).stdout; got != help {
 			t.Errorf("agit %q must print the same help as --help", args)
@@ -41,7 +41,7 @@ func TestOnboarding(t *testing.T) {
 	// agit init, then again: idempotent.
 	out := u.mustAgit(repo, "init").stdout
 	mustContain(t, "agit init", out,
-		"configured 'origin' to fetch agit notes on plain git fetch",
+		"configured 'origin' so plain git fetch brings teammates' agit notes into refs/notes/remotes/origin/agit",
 		"configured notes.rewriteRef so amend/rebase keep agit notes",
 		"added .agit/ to .git/info/exclude",
 		"agit is ready.",
@@ -50,7 +50,7 @@ func TestOnboarding(t *testing.T) {
 	out = u.mustAgit(repo, "init").stdout
 	mustContain(t, "second agit init", out, "notes refspec already configured for 'origin'", "notes.rewriteRef already covers agit notes")
 	mustNotContain(t, "second agit init", out, "added .agit/")
-	if got := u.git(repo, "config", "--get-all", "remote.origin.fetch"); strings.Count(got, "+refs/notes/agit:refs/notes/agit") != 1 {
+	if got := u.git(repo, "config", "--get-all", "remote.origin.fetch"); strings.Count(got, "+refs/notes/agit*:refs/notes/remotes/origin/agit*") != 1 || strings.Contains(got, "+refs/notes/agit:refs/notes/agit") {
 		t.Errorf("notes refspec must be configured exactly once:\n%s", got)
 	}
 	if got := u.git(repo, "config", "--get-all", "notes.rewriteRef"); got != "refs/notes/agit" {
