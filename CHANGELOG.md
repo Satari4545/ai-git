@@ -35,6 +35,38 @@
   workflow (`examples/github-actions/agit-context.yml`). The action comments
   the PR summary and carries notes onto squash/rebase merge commits.
 
+### Plain `git commit` capture
+
+- `agit hooks install|uninstall|status` manages a `post-commit` hook
+  (honors `core.hooksPath` and worktrees). An existing sh hook gets a
+  delimited `# >>> agit >>>` block. agit refuses to edit hooks in other
+  languages. Uninstall removes only what agit added.
+- The hook runs `agit hook post-commit`. After a plain `git commit`, it
+  attaches fresh, unused agent context to `HEAD` as an AGIT note (no trailer,
+  no amend, no provider call). The hook never fails the commit. Commits made
+  by `agit commit` are skipped (`AGIT_COMMIT_IN_PROGRESS`).
+- Notes record `attachedBy` (`agit-commit` or `post-commit-hook`).
+- `agit init` suggests installing the hook. `agit doctor` warns when it is
+  missing.
+
+### Context consumption
+
+- Agent context is attached to one commit only. A second commit in the
+  freshness window no longer reuses the previous commit's intent.
+  `agit commit` treats used context as missing, except after a provider
+  refresh or for `--amend` of the commit that consumed it.
+- Consumption is tracked in `.agit/state/consumed.json`, keyed on a digest of
+  `current.json`. Recording new context makes it attachable again.
+- `agit context status` and MCP `get_context_status` report
+  `activeContextConsumed`, `consumedBy`, and `consumedAt`.
+
+### Fixes
+
+- `agit commit` parses clustered short options as git does (`-am "msg"`,
+  `-sm msg`, `-amsg`, `-sF file`). It no longer appends the agent's suggested
+  message as a second paragraph to a message given that way. It also no
+  longer adds `-m` next to `-F`/`-C`/`-c`, which git rejects.
+
 ## v0.2.0 (2026-10-02)
 
 First release with the full bridge lineup and handoff UX.

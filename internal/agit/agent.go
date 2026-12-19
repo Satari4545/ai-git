@@ -220,22 +220,31 @@ func SaveAgentContext(ctx *AgentContext) error {
 }
 
 func LoadAgentContext() (*AgentContext, bool, error) {
+	ctx, ok, _, err := loadAgentContextWithDigest()
+	return ctx, ok, err
+}
+
+// loadAgentContextWithDigest also returns a digest of the exact bytes of
+// current.json. The consumed-context marker is keyed on it, so any rewrite
+// of the active context (record_context, a provider refresh) is a new,
+// unconsumed context without the writers having to know about consumption.
+func loadAgentContextWithDigest() (*AgentContext, bool, string, error) {
 	path := filepath.Join(".agit", "state", "current.json")
 
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return nil, false, nil
+		return nil, false, "", nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, false, "", err
 	}
 
 	var ctx AgentContext
 	if err := json.Unmarshal(raw, &ctx); err != nil {
-		return nil, true, err
+		return nil, true, "", err
 	}
 
-	return &ctx, true, nil
+	return &ctx, true, agentContextDigest(raw), nil
 }
 
 func ParseAgentContextJSON(raw []byte) (*AgentContext, error) {

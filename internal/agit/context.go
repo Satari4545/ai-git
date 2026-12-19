@@ -17,6 +17,13 @@ type ContextStatus struct {
 	HasCheckoutContext  bool          `json:"hasCheckoutContext"`
 	CheckoutContextPath string        `json:"checkoutContextPath,omitempty"`
 	GitState            GitState      `json:"gitState"`
+
+	// ActiveContextConsumed is true once the active context has been
+	// attached to a commit; it will not be attached again, so record new
+	// context before the next commit.
+	ActiveContextConsumed bool   `json:"activeContextConsumed"`
+	ConsumedBy            string `json:"consumedBy,omitempty"`
+	ConsumedAt            string `json:"consumedAt,omitempty"`
 }
 
 type GitState struct {
@@ -49,6 +56,11 @@ func PrintContextStatus() error {
 		fmt.Println("Intent:", status.ActiveContext.IntentSummary)
 		fmt.Println("Age:", status.ActiveContextAge)
 		fmt.Println("Fresh:", status.ActiveContextFresh)
+		if status.ActiveContextConsumed {
+			fmt.Printf("Consumed: true (attached to %s at %s; record new context before the next commit)\n", shortSHA(status.ConsumedBy), status.ConsumedAt)
+		} else {
+			fmt.Println("Consumed: false")
+		}
 		if len(status.ActiveContext.ActiveFiles) > 0 {
 			fmt.Println("Files:", strings.Join(status.ActiveContext.ActiveFiles, ", "))
 		}
@@ -71,7 +83,7 @@ func PrintContextStatus() error {
 
 func BuildContextStatus() (*ContextStatus, error) {
 	gitState := BuildGitState()
-	activeCtx, hasActiveCtx, err := LoadAgentContext()
+	activeCtx, hasActiveCtx, digest, err := loadAgentContextWithDigest()
 	if err != nil {
 		return nil, err
 	}
@@ -98,8 +110,14 @@ func BuildContextStatus() (*ContextStatus, error) {
 		if err == nil {
 			age := time.Since(createdAt)
 			status.ActiveContextAge = age.Round(time.Second).String()
-			status.ActiveContextFresh = age <= 10*time.Minute
+			status.ActiveContextFresh = age <= contextFreshnessWindow
 		}
+	}
+
+	if marker, consumed := contextConsumption(digest); hasActiveCtx && consumed {
+		status.ActiveContextConsumed = true
+		status.ConsumedBy = marker.ConsumedBy
+		status.ConsumedAt = marker.ConsumedAt
 	}
 
 	return status, nil

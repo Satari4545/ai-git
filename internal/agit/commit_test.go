@@ -92,6 +92,24 @@ func TestHasCommitMessage(t *testing.T) {
 		{[]string{"--message"}, false},
 		{[]string{"--amend"}, false},
 		{nil, false},
+		// Clustered short options, parsed like git's parse-options.
+		{[]string{"-am", "msg"}, true},
+		{[]string{"-sm", "msg"}, true},
+		{[]string{"-amsg"}, true},
+		{[]string{"-asm", "msg"}, true},
+		{[]string{"-am"}, false},
+		{[]string{"-as"}, false},
+		{[]string{"-q", "-a", "-m", "msg"}, true},
+		// -u and -S take the rest of their cluster as an optional value.
+		{[]string{"-uno", "file"}, false},
+		{[]string{"-um", "msg"}, false},
+		// Values of other options are not mistaken for -m.
+		{[]string{"--author", "-m x", "--amend"}, false},
+		{[]string{"--date=-m", "--amend"}, false},
+		{[]string{"-C", "-m"}, false},
+		{[]string{"-Fm"}, false},
+		// Nothing after -- is an option.
+		{[]string{"--", "-m", "msg"}, false},
 	}
 
 	for _, tt := range tests {
@@ -112,6 +130,11 @@ func TestHasCommitMessageFile(t *testing.T) {
 		{[]string{"--file=file"}, true},
 		{[]string{"-F"}, false},
 		{nil, false},
+		{[]string{"-aF", "file"}, true},
+		{[]string{"-sFfile"}, true},
+		{[]string{"-amF", "file"}, false},
+		{[]string{"-m", "-F"}, false},
+		{[]string{"--", "-F", "file"}, false},
 	}
 
 	for _, tt := range tests {
@@ -168,6 +191,12 @@ func TestExtractCommitMessage(t *testing.T) {
 		{[]string{"--message=yo"}, "yo"},
 		{[]string{"--amend"}, ""},
 		{nil, ""},
+		{[]string{"-am", "all tracked"}, "all tracked"},
+		{[]string{"-sm", "signed"}, "signed"},
+		{[]string{"-amsg"}, "sg"},
+		{[]string{"-asmhello world"}, "hello world"},
+		{[]string{"-a", "-m", "first", "-m", "second"}, "first"},
+		{[]string{"--author", "A <a@x>", "-m", "after author"}, "after author"},
 	}
 
 	for _, tt := range tests {
