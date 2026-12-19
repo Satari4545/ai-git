@@ -1,7 +1,15 @@
 {
   "name": "agentic-git",
   "version": "0.2.0",
-  "description": "Git with AI coding-agent context attached to commits.",
+  "description": "Git shows what changed; agit records why. Attach AI coding-agent decisions, risks, and next steps to commits as Git notes, and hand them to the next agent over MCP.",
+  "homepage": "https://github.com/Satari4545/ai-git#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Satari4545/ai-git.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Satari4545/ai-git/issues"
+  },
   "bin": {
     "agit": "bin/agit.js"
   },
@@ -16,10 +24,21 @@
   ],
   "keywords": [
     "git",
+    "git-notes",
+    "git-blame",
     "ai",
-    "cli",
+    "ai-agents",
+    "coding-agent",
     "mcp",
-    "agent"
+    "model-context-protocol",
+    "claude-code",
+    "codex",
+    "cursor",
+    "gemini-cli",
+    "opencode",
+    "context",
+    "handoff",
+    "cli"
   ],
   "author": "Satari4545",
   "license": "AGPL-3.0",
