@@ -87,11 +87,9 @@ session runs `agit fetch && agit checkout <branch>`.
   run. The other targets write the agent's MCP config directly (see the
   [agents table](#supported-agents)).
 - Run `agit doctor` to check the setup. It prints PASS/WARN/FAIL per item.
-- **The npm package is behind this README.** npm `latest` is still 0.1.0,
-  and `agit why`, `agit hooks`, and squash-merge carry haven't been released
-  yet (see [CHANGELOG](CHANGELOG.md), "Unreleased"). Until the next release,
-  build from source with Go 1.25+:
-  `go install github.com/Satari4545/ai-git/cmd/agit@main`.
+- Requires agentic-git 0.3.0 or later (`agit --version`). Setting up an
+  existing repo from an older version? Run `agit init` once to migrate the
+  notes refspec.
 
 A longer walkthrough with a second machine is in [QUICKSTART.md](QUICKSTART.md).
 

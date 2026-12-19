@@ -1,6 +1,6 @@
 {
   "name": "agentic-git",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Git shows what changed; agit records why. Attach AI coding-agent decisions, risks, and next steps to commits as Git notes, and hand them to the next agent over MCP.",
   "homepage": "https://github.com/Satari4545/ai-git#readme",
   "repository": {
