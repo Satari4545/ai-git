@@ -5,7 +5,7 @@ listed here goes straight to `git` unchanged, so `agit status` and `agit log`
 work as usual. Run `agit --help` for the short version of this page.
 
 - [Setup](#setup): `init`, `mcp install`, `hooks`, `bridge`, `doctor`
-- [Recording and committing](#recording-and-committing): `mcp record-context`, `commit`, `context status`, `hook post-commit`
+- [Recording and committing](#recording-and-committing): `mcp record-context`, `commit`, `context status`, `hook commit-msg`, `hook post-commit`
 - [Reading context](#reading-context): `why`, `context log`, `checkout`, `mcp get-context`, `debug`
 - [Sharing and merging](#sharing-and-merging): `push`, `fetch`, `pull`, `context carry`, `context summary`
 - [Configuration](#configuration): `config`, git config keys, environment variables
@@ -15,7 +15,7 @@ work as usual. Run `agit --help` for the short version of this page.
 
 ## Setup
 
-### `agit init`
+### `agit init [--remote <name>]...`
 
 Sets up the current repository. It's safe to run more than once. If the
 directory isn't a git repo yet, `agit init` runs `git init` first.
@@ -26,7 +26,10 @@ directory isn't a git repo yet, `agit init` runs `git init` first.
   notes ref that never overwrites your local `refs/notes/agit`. It migrates
   the old `+refs/notes/agit:refs/notes/agit` refspec, which did overwrite
   local notes, in place. Without any remote, it skips this step.
-  `agit fetch` syncs notes either way.
+  `agit fetch` syncs notes either way. With `--remote <name>` (repeatable) it
+  configures only the named remotes, for example `upstream` in a fork setup
+  where `origin` is your fork. Running `agit init` again after
+  `git remote add` works too.
 - It adds `refs/notes/agit` to `notes.rewriteRef`. The key is multi-valued, so
   agit appends to it and never replaces existing values. This makes
   `git commit --amend` and `git rebase` keep notes.
@@ -58,20 +61,24 @@ would not resolve.
 
 ### `agit hooks install|uninstall|status`
 
-Manages a `post-commit` hook that lets plain `git commit` attach recorded
-context.
+Manages the two hooks that let plain `git commit` attach recorded context:
+`post-commit` attaches the note, and `commit-msg` adds the
+`Agit-Context-ID` trailer naming it, as `agit commit` does.
 
-- `install` writes the hook into the directory git uses for hooks, which
-  respects `core.hooksPath` and linked worktrees. The hook calls the absolute
-  path of the current `agit` binary and falls back to `agit` on `PATH`.
-  - If a sh `post-commit` hook already exists, agit adds a block between
-    `# >>> agit >>>` and `# <<< agit <<<`.
+- `install` writes both hooks into the directory git uses for hooks, which
+  respects `core.hooksPath` and linked worktrees. The hooks call the absolute
+  path of the current `agit` binary and fall back to `agit` on `PATH`.
+  - If a sh hook of that name already exists, agit adds a block between
+    `# >>> agit >>>` and `# <<< agit <<<` right after its shebang, so your
+    script still runs afterwards (a `commit-msg` linter sees the trailer).
   - agit won't edit a hook that isn't a sh script, or one that isn't
-    executable. In that case, call `agit hook post-commit` from your hook or
+    executable. It still installs the other hook and exits non-zero. Call
+    `agit hook post-commit` or `agit hook commit-msg "$1"` from your hook or
     hook manager (Husky, lefthook) yourself, and ignore its exit status.
-- `uninstall` removes only agit's block. If agit created the file and nothing
+    Without the `commit-msg` hook, commits get the note but no trailer.
+- `uninstall` removes only agit's blocks. If agit created a file and nothing
   else remains in it, agit deletes the file.
-- `status` shows the hooks directory, whether the hook is installed, and the
+- `status` shows the hooks directory, whether each hook is installed, and the
   binary it calls.
 
 ### `agit bridge`
@@ -120,6 +127,8 @@ Prints PASS, WARN, FAIL, or SKIP for each of these checks:
 - bridge CLI on `PATH`
 - MCP server installed for the active bridge
 - post-commit hook
+- commit-msg hook (WARN when the post-commit hook is installed without it, so
+  commits get notes but no trailer; SKIP without the post-commit hook)
 - local notes
 - restored checkout context
 
@@ -181,6 +190,13 @@ Wraps `git commit` and attaches the context as a note.
    Even with `--allow-missing-context`, a note with `logicState` (file list and
    diffstat) is still attached.
 
+The file list and diffstat in `logicState` are what the commit contains.
+With `-a`, `-i`, `-o`, pathspecs, or `--pathspec-from-file`, agit replays the
+staging `git commit` will do in a temporary copy of the index before it
+captures, so your index is only changed by `git commit` itself. An
+`--amend` is compared with the parent of the commit it replaces. With
+`-p`/`--interactive`, agit records the files staged beforehand.
+
 Additional agit flags:
 
 - `--intent <text>`: overrides the intent stored in `logicState`.
@@ -196,18 +212,44 @@ and whether it's fresh (10 minutes or less) or consumed (already attached to a
 commit). It also shows whether a restored checkout context exists, plus
 `git status --short`.
 
-### `agit hook post-commit`
+### `agit hook commit-msg <message-file>` / `agit hook post-commit`
 
-Run by the installed hook; you don't normally call it yourself. It always
-exits 0. It attaches the active context to `HEAD` only when all of these are
-true:
+Run by the installed hooks; you don't normally call them yourself. They
+always exit 0, never call the provider, and never amend. Both skip commits
+made by `agit commit` (`AGIT_COMMIT_IN_PROGRESS=1`), which adds its own
+trailer and note.
 
-- `HEAD` has no agit note yet.
-- No rebase, and no multi-commit cherry-pick or revert, is in progress.
+`commit-msg` runs before git creates the commit. It appends an
+`Agit-Context-ID: ctx_sha256:...` trailer when all of these are true, and
+otherwise leaves the message alone:
+
 - The context is fresh and unused.
+- The message isn't empty (an empty message still aborts the commit) and has
+  no `Agit-Context-ID` trailer yet.
+- No rebase, multi-commit cherry-pick or revert, or merge is in progress.
+  `git merge` runs `commit-msg` but not `post-commit`, so a trailer there
+  would name a note nobody attaches.
 
-It never calls the provider, never adds a trailer, and never amends. It skips
-commits made by `agit commit` (`AGIT_COMMIT_IN_PROGRESS=1`).
+It computes the whole note from the index git is about to commit and saves it
+as `.agit/state/pending-note.json`; the context ID in the trailer is that
+note's.
+
+`post-commit` runs after the commit. If `HEAD` has no agit note yet and no
+rebase or multi-commit pick is in progress:
+
+- When `HEAD`'s message carries the pending note's trailer and `HEAD` has the
+  tree the note was computed for, it attaches that note byte for byte. If the
+  trailer is there but the tree differs, it attaches nothing and warns, since
+  a note under another ID would contradict the trailer.
+- Otherwise (no `commit-msg` hook, `--no-verify`, a merge, a message that
+  already had a trailer), it attaches the active context without a trailer
+  if the context is fresh and unused.
+
+A pending note is used by the next `post-commit` or discarded, so one left by
+an aborted commit never lands on a later, unrelated commit. For `--amend`, the
+note lists what the amend changed relative to the commit it replaces;
+`notes.rewriteRef` (set by `agit init`) then folds the replaced commit's note
+into it.
 
 ---
 
@@ -278,7 +320,9 @@ contexts, it says so and shows the merged view.
 ### `agit push [git push args...]`
 
 Runs `git push` with your arguments, then pushes `refs/notes/agit` to the
-same remote (the first non-flag argument, or `origin`). The notes push is
+same remote: the repository argument, else `--repo`, else the remote
+`git push` uses by default (`branch.<name>.pushRemote`, `remote.pushDefault`,
+`branch.<name>.remote`, the only remote, else `origin`). The notes push is
 never forced: if a teammate pushed notes first, agit merges theirs into
 yours and retries.
 
@@ -288,6 +332,18 @@ Runs `git fetch` or `git pull`, then merges the remote's `refs/notes/agit`
 into yours (a fast-forward when possible, otherwise
 `git notes merge -s union`), if the remote has that ref. Local notes are
 never replaced.
+
+The notes come from the remotes git fetched from:
+
+- the remote you name (`agit fetch upstream`, `agit pull upstream main`), or
+  each remote of a `remotes.<group>`, or with `agit fetch --multiple` each
+  name;
+- without one, the remote git uses by default (`branch.<name>.remote`, the
+  only remote, else `origin`);
+- with `--all`, every remote whose fetch refspecs bring agit notes (the one
+  `agit init` configures, or an older one). agit prints each remote it skips
+  and why: no notes refspec (add it with `agit init --remote <name>`), or
+  `remote.<name>.skipFetchAll`.
 
 ### `agit context carry <base>..<head> --onto <commit> [--dry-run] [--push <remote>]`
 

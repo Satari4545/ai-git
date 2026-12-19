@@ -38,7 +38,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "init":
-		if err := agit.Init(); err != nil {
+		if err := agit.Init(args...); err != nil {
 			fmt.Fprintln(os.Stderr, "agit init error:", err)
 			os.Exit(1)
 		}
@@ -101,11 +101,13 @@ func main() {
 			os.Exit(1)
 		}
 	case "hook":
-		// `agit hook post-commit` is run by the installed hook and always
-		// exits 0 so it can never fail a commit. Anything else is git's
-		// own `git hook` command.
+		// `agit hook post-commit` and `agit hook commit-msg <file>` are
+		// run by the installed hooks and always exit 0 so they can never
+		// fail a commit. Anything else is git's own `git hook` command.
 		if len(args) > 0 && args[0] == "post-commit" {
 			agit.HookPostCommit()
+		} else if len(args) > 0 && args[0] == "commit-msg" {
+			agit.HookCommitMsg(args[1:])
 		} else if err := gitwrap.RunPassthrough(os.Args[1:]...); err != nil {
 			os.Exit(1)
 		}
@@ -166,7 +168,7 @@ func printHelp() {
 Git shows what changed; agit records why, and hands it to the next agent.
 
 Get started:
-  agit init                     Set up this repo for agit and show the quickstart.
+  agit init [--remote <name>]   Set up this repo for agit and show the quickstart.
   agit mcp install <` + strings.Join(agit.MCPInstallTargets(), "|") + `>
                                 Register the agit MCP server with your agent.
   agit hooks install            Let plain git commit attach recorded context.
@@ -193,8 +195,8 @@ Read context:
 Share and merge:
   agit push [git push args...]  Push commits, then push agit notes.
   agit fetch [git fetch args...]
-                                Fetch refs, then fetch agit notes.
-  agit pull [git pull args...]  Pull, then fetch agit notes.
+                                Fetch refs, then agit notes from the same remotes.
+  agit pull [git pull args...]  Pull, then fetch agit notes from the same remotes.
   agit context carry <base>..<head> --onto <commit> [--dry-run] [--push <remote>]
                                 Copy a range's notes onto a squash/rebase merge commit.
   agit context summary <base>..<head> [--markdown|--json]
@@ -205,13 +207,14 @@ Agents and config:
   agit bridge <agent> install   Use the agent as context provider and checkout feed.
   agit bridge <agent> session set <id>|get|unset|list
                                 Pin or list the agent session bridges target.
-  agit hooks uninstall|status   Remove or inspect the post-commit hook.
+  agit hooks uninstall|status   Remove or inspect the commit hooks.
   agit config checkout-feed enable|disable|prompt|status
   agit config context-provider set <command>|get|unset
   agit config context-timeout <seconds>
   agit config redact on|off|status
   agit mcp serve                Run the agit MCP stdio server (agents start it).
-  agit hook post-commit         Run by the installed hook; never fails the commit.
+  agit hook post-commit|commit-msg
+                                Run by the installed hooks; never fail the commit.
   agit version                  Print the agit version.
 
 Any other command is passed through to git (agit status, agit log, ...).`)

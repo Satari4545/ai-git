@@ -1,6 +1,7 @@
 package agit
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"path"
@@ -9,15 +10,45 @@ import (
 	gitwrap "github.com/Satari4545/ai-git/internal/git"
 )
 
-func Init() error {
+// Init is `agit init [--remote <name>]...`. Without --remote it configures
+// the notes refspec on every remote; with it, only on the named ones (for
+// example a fork's upstream added after the first agit init).
+func Init(args ...string) error {
+	var only []string
+	for i := 0; i < len(args); i++ {
+		switch a := args[i]; {
+		case a == "--remote" && i+1 < len(args):
+			i++
+			only = append(only, args[i])
+		case strings.HasPrefix(a, "--remote=") && a != "--remote=":
+			only = append(only, strings.TrimPrefix(a, "--remote="))
+		default:
+			return fmt.Errorf("unknown argument %q. Usage: agit init [--remote <name>]...", a)
+		}
+	}
+
 	if !inGitRepo() {
+		if len(only) > 0 {
+			return errors.New("not in a git repository; --remote needs an existing repository with that remote")
+		}
 		fmt.Println("agit: no git repo here, running git init")
 		if err := gitwrap.Run("init", "-q"); err != nil {
 			return err
 		}
 	}
 
-	if err := ensureNotesFetchRefspec(); err != nil {
+	if len(only) > 0 {
+		for _, name := range only {
+			if !hasRemote(name) {
+				return fmt.Errorf("no remote named %q (see `git remote -v`)", name)
+			}
+		}
+		for _, name := range only {
+			if err := ensureRemoteNotesRefspec(name); err != nil {
+				return err
+			}
+		}
+	} else if err := ensureNotesFetchRefspec(); err != nil {
 		return err
 	}
 

@@ -76,15 +76,16 @@ func TestOnboarding(t *testing.T) {
 		"[WARN] bridge configured",
 		"[SKIP] bridge CLI on PATH",
 		"[WARN] post-commit hook",
+		"[SKIP] commit-msg hook (trailer)",
 	)
 	mustNotContain(t, "doctor before setup", doctor, "[FAIL]")
 
 	// hooks.
 	mustContain(t, "hooks status before install", u.mustAgit(repo, "hooks", "status").stdout, "post-commit: not installed")
-	mustContain(t, "hooks install", u.mustAgit(repo, "hooks", "install").stdout, "agit: installed post-commit hook:")
-	mustContain(t, "hooks install again", u.mustAgit(repo, "hooks", "install").stdout, "agit: post-commit hook already installed:")
+	mustContain(t, "hooks install", u.mustAgit(repo, "hooks", "install").stdout, "agit: installed post-commit hook:", "agit: installed commit-msg hook:")
+	mustContain(t, "hooks install again", u.mustAgit(repo, "hooks", "install").stdout, "agit: post-commit hook already installed:", "agit: commit-msg hook already installed:")
 	status := u.mustAgit(repo, "hooks", "status").stdout
-	mustContain(t, "hooks status", status, "post-commit: installed", "agit binary: "+filepath.ToSlash(agitBin(t)))
+	mustContain(t, "hooks status", status, "post-commit: installed", "commit-msg: installed", "agit binary: "+filepath.ToSlash(agitBin(t)))
 	mustNotContain(t, "agit init after hooks install", u.mustAgit(repo, "init").stdout, "Plain git commits:")
 
 	// Agent setup with a (fake) Codex on PATH: doctor goes green.
@@ -98,6 +99,7 @@ func TestOnboarding(t *testing.T) {
 		"[PASS] bridge CLI on PATH",
 		"[PASS] MCP server installed",
 		"[PASS] post-commit hook",
+		"[PASS] commit-msg hook (trailer)",
 	)
 	mustNotContain(t, "doctor after setup", doctor, "[FAIL]")
 

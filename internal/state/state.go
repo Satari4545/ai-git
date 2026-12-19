@@ -59,10 +59,44 @@ type CodeReality struct {
 // payload. The policy lives with the caller; state applies it in order.
 type Sanitizer func(*LogicDelta)
 
+// Capture captures the logic delta of the staged index: what a plain
+// `git commit` would commit.
 func Capture(intent string, sanitizers ...Sanitizer) (*LogicDelta, string, []byte, error) {
-	files, _ := gitPaths("diff", "--name-only", "--cached")
-	status, _ := gitText(unquotedPaths("status", "--short")...)
-	diffstat, _ := gitText(unquotedPaths("diff", "--cached", "--stat")...)
+	return CaptureSnapshot(intent, IndexSnapshot{}, sanitizers...)
+}
+
+// IndexSnapshot says where to read what a commit will contain before the
+// commit exists. The zero value is the repository's index compared with
+// HEAD, which is what Capture reads.
+type IndexSnapshot struct {
+	// IndexFile is an index file to read instead of the one git would
+	// use (it becomes GIT_INDEX_FILE): for example a temporary copy that
+	// holds what `git commit -a` or `git commit <path>` will stage.
+	IndexFile string
+	// Base is the commit (or tree) the index is compared with. Empty
+	// means HEAD, or the empty tree before the first commit. An amend
+	// compares with the parent of the commit it replaces.
+	Base string
+}
+
+// CaptureSnapshot captures the logic delta of the commit snap describes.
+// Like Capture it records file names, status letters and a diffstat only,
+// never diff content. It never writes the index.
+func CaptureSnapshot(intent string, snap IndexSnapshot, sanitizers ...Sanitizer) (*LogicDelta, string, []byte, error) {
+	var env []string
+	if snap.IndexFile != "" {
+		env = []string{"GIT_INDEX_FILE=" + snap.IndexFile}
+	}
+	var base []string
+	if snap.Base != "" {
+		base = []string{snap.Base, "--"}
+	}
+
+	files, _ := gitPathsEnv(env, append([]string{"diff", "--cached", "--name-only"}, base...)...)
+	// --no-optional-locks: reading the status must not rewrite the index
+	// (the user's, or one git holds locked while a commit hook runs).
+	status, _ := gitTextEnv(env, unquotedPaths("--no-optional-locks", "status", "--short")...)
+	diffstat, _ := gitTextEnv(env, unquotedPaths(append([]string{"diff", "--cached", "--stat"}, base...)...)...)
 
 	return buildDelta(intent, files, status, diffstat, sanitizers)
 }
@@ -151,8 +185,21 @@ func mapFilesToResources(files []string) []MCPResource {
 }
 
 func gitText(args ...string) (string, error) {
-	out, err := exec.Command("git", args...).Output()
+	return gitTextEnv(nil, args...)
+}
+
+// gitTextEnv is gitText with extra environment variables.
+func gitTextEnv(env []string, args ...string) (string, error) {
+	out, err := gitCommand(env, args...).Output()
 	return strings.TrimSpace(string(out)), err
+}
+
+func gitCommand(env []string, args ...string) *exec.Cmd {
+	cmd := exec.Command("git", args...)
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
+	return cmd
 }
 
 // unquotedPaths prefixes git args with core.quotePath=false, so text git
@@ -168,8 +215,13 @@ func unquotedPaths(args ...string) []string {
 // those escaped strings would be recorded as active files. args[0] is the
 // git subcommand; -z goes right after it.
 func gitPaths(args ...string) ([]string, error) {
+	return gitPathsEnv(nil, args...)
+}
+
+// gitPathsEnv is gitPaths with extra environment variables.
+func gitPathsEnv(env []string, args ...string) ([]string, error) {
 	zargs := append([]string{args[0], "-z"}, args[1:]...)
-	out, err := exec.Command("git", zargs...).Output()
+	out, err := gitCommand(env, zargs...).Output()
 	paths := []string{}
 	for _, p := range strings.Split(string(out), "\x00") {
 		if p != "" {

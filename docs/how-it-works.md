@@ -6,7 +6,7 @@ have and never runs a service.
 ```text
 agent ──record_context (MCP)──▶ .agit/state/current.json      (local, git-excluded)
                                          │
-            git commit + post-commit hook │  or  agit commit (adds a trailer)
+   git commit + hooks (trailer + note) │  or  agit commit (trailer + note)
                                          ▼
                          note on the commit in refs/notes/agit
                                          │
@@ -27,6 +27,7 @@ stages them.
 | --- | --- | --- |
 | `current.json` | `record_context`, `agit mcp record-context`, provider refresh | The active agent context (`agit.agent-context.v0`). It's already redacted and size-capped. |
 | `consumed.json` | `agit commit`, post-commit hook | Records which commit used the active context. It's keyed on a SHA-256 of `current.json`'s bytes, so any new recording is unused again. |
+| `pending-note.json` | commit-msg hook | The note whose ID the commit-msg hook just put in the trailer, with the tree it describes. The post-commit hook attaches it to the new commit and deletes it. |
 | `checkout.json` | `agit checkout` | The note restored from `HEAD` (`agit.checkout-context.v0`). MCP `get_context` returns it, redacted. |
 | `claude-code-feed.md` | the checkout feed with the `claude-code` bridge, `agit bridge claude-code feed` | The compact Markdown summary the Claude Code `SessionStart` hook injects, for manual paste. |
 
@@ -74,7 +75,7 @@ sends.
 | Field | Content |
 | --- | --- |
 | `agentThinking.intentSummary` | The intent from `--intent`, then `AGIT_INTENT`, then the agent context, then the commit message. The name is historical. It holds no reasoning. |
-| `codeReality.activeFiles` | Changed file names. For the hook, these are the commit's files. For `agit commit`, they are the files staged before `git commit` runs, so `agit commit -a` or `agit commit <path>` currently records an empty list and diffstat. Stage first, or use the hook. |
+| `codeReality.activeFiles` | The file names the commit changes, compared with its first parent. `agit commit` works them out before it runs `git commit`, including what `-a`, `-i`, `-o` and pathspecs stage: it replays that staging in a temporary copy of the index, never in yours. An `--amend` is compared with the parent of the commit it replaces. `-p`/`--interactive` record the files staged beforehand. The hooks compare with `HEAD` before the commit, so for `git commit --amend` they list what the amend changed. |
 | `codeReality.gitStatus` | `git status --short` (file names and status letters). |
 | `codeReality.diffStat` | `git diff --stat` (file names and line counts). This is never diff content. |
 | `mcp.resources` | The same file list as `file://` URIs. |
@@ -87,7 +88,8 @@ sends.
 `logicState`. A carried note is different: there, the ID is recomputed over
 the whole combined note, excluding `contextID` itself.
 
-`agit commit` also appends the ID to the commit message as a trailer:
+`agit commit`, and the commit-msg hook for plain `git commit`, also append
+the ID to the commit message as a trailer:
 
 ```text
 auth: note refresh follow-up
@@ -102,10 +104,17 @@ The trailer has two uses:
   means the author never ran `agit push`. `agit context carry` and
   `agit context summary` report these commits as `missing-note`.
 
-The trailer is added only when the message comes from `-m`. Commits that get
-their note from the post-commit hook carry no trailer. If such a note was
-never pushed, the commit looks like it has no context, not like a missing
-note.
+`agit commit` adds the trailer only when the message comes from `-m`. The
+hooks add it to any plain `git commit` that gets context, except with
+`--no-verify` (git skips `commit-msg`) and for merges. Those commits get their
+note without a trailer; if such a note was never pushed, the commit looks like
+it has no context, not like a missing note.
+
+The context ID hashes `logicState`, so it must be known before the commit
+exists. The commit-msg hook computes the whole note from the index git is
+about to commit, saves it as `.agit/state/pending-note.json`, and appends its
+ID. The post-commit hook attaches exactly that note, but only to a commit whose
+message carries that trailer and whose tree is the one the note describes.
 
 ## One context, one commit
 
@@ -188,13 +197,15 @@ overwrites it. Each remote's notes land in a remote-tracking notes ref,
   `get_history` and `get_context_for_files`) fall back to the tracking refs
   for commits with no local note, so a teammate's context is visible right
   after a plain `git fetch`.
-- `agit fetch` and `agit pull` merge the tracking ref into
-  `refs/notes/agit`: a fast-forward when possible, otherwise
+- `agit fetch` and `agit pull` merge the remote's notes into
+  `refs/notes/agit`, from the same remotes git fetched from (with `--all`,
+  every remote that has the notes refspec): a fast-forward when possible,
+  otherwise
   `git notes merge -s union`, which concatenates the two notes of a commit
   annotated on both sides (read as one note, see
   [carriedFrom](#concatenated-notes-and-carriedfrom)).
-- `agit push` runs your `git push`, then pushes `refs/notes/agit` without
-  forcing. If a teammate pushed notes first, it merges theirs and retries.
+- `agit push` runs your `git push`, then pushes `refs/notes/agit` to the
+  same remote without forcing. If a teammate pushed notes first, it merges theirs and retries.
   Plain `git push` never pushes notes.
 
 ## Provider JSON

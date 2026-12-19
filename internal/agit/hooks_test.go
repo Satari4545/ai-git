@@ -17,16 +17,18 @@ import (
 	"github.com/Satari4545/ai-git/internal/testutil"
 )
 
-// installTestPostCommitHook installs the hook with a stand-in binary path.
+// installTestHooks installs the hooks with a stand-in binary path.
 // Tests must never let a hook run the test binary itself (it would rerun
 // the whole suite), so in-process installs always pass an explicit path.
-func installTestPostCommitHook(t *testing.T) string {
+func installTestHooks(t *testing.T) string {
 	t.Helper()
 
 	bin := filepath.Join(t.TempDir(), "agit-stand-in")
 	testutil.WriteFile(t, bin, "")
-	if _, _, err := installPostCommitHook(bin); err != nil {
-		t.Fatalf("installPostCommitHook: %v", err)
+	for _, h := range managedHooks {
+		if _, _, err := installHook(h, bin); err != nil {
+			t.Fatalf("installHook(%s): %v", h.name, err)
+		}
 	}
 	return bin
 }
@@ -344,13 +346,101 @@ func TestDoctorPostCommitHookCheck(t *testing.T) {
 		t.Errorf("init hint without hook = %q", hint)
 	}
 
-	installTestPostCommitHook(t)
+	if status, _ := checkDoctorCommitMsgHook(); status != doctorSkip {
+		t.Errorf("commit-msg check without any hook: %s; want SKIP", status)
+	}
+
+	// post-commit alone: notes, but no trailer.
+	bin := filepath.Join(t.TempDir(), "agit-stand-in")
+	testutil.WriteFile(t, bin, "")
+	if _, _, err := installPostCommitHook(bin); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := checkDoctorPostCommitHook(); status != doctorPass {
+		t.Errorf("with post-commit: %s; want PASS", status)
+	}
+	if status, detail := checkDoctorCommitMsgHook(); status != doctorWarn || !strings.Contains(detail, "Agit-Context-ID") {
+		t.Errorf("commit-msg check with post-commit only: %s %q; want WARN about the trailer", status, detail)
+	}
+	if hint := postCommitHookHint(); !strings.Contains(hint, "agit hooks install") {
+		t.Errorf("init hint with post-commit only = %q", hint)
+	}
+
+	installTestHooks(t)
 
 	if status, _ := checkDoctorPostCommitHook(); status != doctorPass {
-		t.Errorf("with hook: %s; want PASS", status)
+		t.Errorf("with hooks: %s; want PASS", status)
+	}
+	if status, _ := checkDoctorCommitMsgHook(); status != doctorPass {
+		t.Errorf("commit-msg check with hooks: %s; want PASS", status)
 	}
 	if hint := postCommitHookHint(); hint != "" {
-		t.Errorf("init hint with hook installed = %q; want none", hint)
+		t.Errorf("init hint with hooks installed = %q; want none", hint)
+	}
+}
+
+func TestHooksInstallBothAndUninstallBoth(t *testing.T) {
+	dir := testutil.InitRepo(t)
+	bin := filepath.Join(t.TempDir(), "agit-stand-in")
+	testutil.WriteFile(t, bin, "")
+
+	// A user's commit-msg hook (say, a message linter) keeps running after
+	// agit's block, which passes the message file on.
+	msgHookPath := filepath.Join(dir, ".git", "hooks", "commit-msg")
+	userHook := "#!/bin/sh\ngrep -q . \"$1\" || exit 1\n"
+	if err := os.WriteFile(msgHookPath, []byte(userHook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range managedHooks {
+		if _, _, err := installHook(h, bin); err != nil {
+			t.Fatalf("installHook(%s): %v", h.name, err)
+		}
+	}
+	content := readHook(t, msgHookPath)
+	if !strings.HasPrefix(content, "#!/bin/sh\n"+hookBlockBegin) || !strings.HasSuffix(content, userHook[len("#!/bin/sh\n"):]) {
+		t.Errorf("commit-msg block not inserted after the shebang ahead of the user's script:\n%s", content)
+	}
+	if !strings.Contains(content, `hook commit-msg "$1" || true`) {
+		t.Errorf("commit-msg block does not pass the message file:\n%s", content)
+	}
+	if st, err := hookState(commitMsgHook); err != nil || !st.Installed || filepath.ToSlash(st.BinPath) != filepath.ToSlash(bin) {
+		t.Errorf("commit-msg status = %+v, %v", st, err)
+	}
+
+	out := captureStdout(t, func() {
+		if err := HooksUninstall(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "removed post-commit hook") || !strings.Contains(out, "removed agit block, kept the rest of your commit-msg hook") {
+		t.Errorf("uninstall output:\n%s", out)
+	}
+	if got := readHook(t, msgHookPath); got != userHook {
+		t.Errorf("uninstall did not restore the user's commit-msg hook:\n%s", got)
+	}
+	if _, err := os.Stat(defaultHookPath(dir)); !os.IsNotExist(err) {
+		t.Errorf("post-commit hook left after uninstall: %v", err)
+	}
+}
+
+func TestHooksInstallRefusedCommitMsgStillInstallsPostCommit(t *testing.T) {
+	dir := testutil.InitRepo(t)
+	msgHookPath := filepath.Join(dir, ".git", "hooks", "commit-msg")
+	if err := os.WriteFile(msgHookPath, []byte("#!/usr/bin/env python3\nprint(1)\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// HooksInstall writes os.Executable() (the test binary) into the
+	// hook; nothing here runs a commit, so the hook never fires.
+	var err error
+	out := captureStdout(t, func() { err = HooksInstall() })
+	if err == nil || !strings.Contains(err.Error(), "not a sh script") || !strings.Contains(err.Error(), `agit hook commit-msg "$1"`) {
+		t.Errorf("HooksInstall err = %v; want a commit-msg refusal naming the command to call", err)
+	}
+	if !strings.Contains(out, "installed post-commit hook") || !strings.Contains(out, "without an Agit-Context-ID trailer") {
+		t.Errorf("HooksInstall output:\n%s", out)
+	}
+	if st, _ := postCommitHookState(); !st.Installed {
+		t.Error("a refused commit-msg hook must not stop the post-commit install")
 	}
 }
 
@@ -682,10 +772,10 @@ func TestPostCommitHookEndToEnd(t *testing.T) {
 	}
 
 	out := mustRunIn(t, dir, bin, "hooks", "install")
-	if !strings.Contains(out, "installed post-commit hook") {
+	if !strings.Contains(out, "installed post-commit hook") || !strings.Contains(out, "installed commit-msg hook") {
 		t.Fatalf("hooks install output: %s", out)
 	}
-	if out := mustRunIn(t, dir, bin, "hooks", "status"); !strings.Contains(out, "post-commit: installed") {
+	if out := mustRunIn(t, dir, bin, "hooks", "status"); !strings.Contains(out, "post-commit: installed") || !strings.Contains(out, "commit-msg: installed") {
 		t.Errorf("hooks status output: %s", out)
 	}
 
@@ -705,8 +795,11 @@ func TestPostCommitHookEndToEnd(t *testing.T) {
 	if delta := assertLogicStateMatchesID(t, note); strings.Join(delta.CodeReality.ActiveFiles, ",") != "a.go" {
 		t.Errorf("note files = %v", delta.CodeReality.ActiveFiles)
 	}
-	if msg := mustRunIn(t, dir, "git", "log", "-1", "--format=%B"); strings.Contains(msg, "Agit-Context-ID") {
-		t.Errorf("hook must never amend the commit message:\n%s", msg)
+	if msg := mustRunIn(t, dir, "git", "log", "-1", "--format=%B"); !strings.Contains(msg, "Agit-Context-ID: "+note.ContextID) {
+		t.Errorf("plain commit lacks the trailer naming its note %s:\n%s", note.ContextID, msg)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".agit", "state", "pending-note.json")); !os.IsNotExist(err) {
+		t.Errorf("pending note left after the commit: %v", err)
 	}
 	if out := mustRunIn(t, dir, bin, "context", "status"); !strings.Contains(out, "Consumed: true") {
 		t.Errorf("context status does not report consumed context:\n%s", out)
@@ -719,6 +812,9 @@ func TestPostCommitHookEndToEnd(t *testing.T) {
 	}
 	if _, ok := readNote(t, dir, second); ok {
 		t.Error("second plain commit reused consumed context")
+	}
+	if msg := mustRunIn(t, dir, "git", "log", "-1", "--format=%B"); strings.Contains(msg, "Agit-Context-ID") {
+		t.Errorf("a commit without context must get no trailer:\n%s", msg)
 	}
 
 	// 3. agit commit attaches its own note; the hook stays out of it.
@@ -733,8 +829,8 @@ func TestPostCommitHookEndToEnd(t *testing.T) {
 	if note, ok := readNote(t, dir, third); !ok || note.AttachedBy != attachedByAgitCommit || note.AgentContext == nil || note.AgentContext.IntentSummary != "agit commit intent" {
 		t.Errorf("agit commit note = %+v, %v", note, ok)
 	}
-	if msg := mustRunIn(t, dir, "git", "log", "-1", "--format=%B"); !strings.Contains(msg, "Agit-Context-ID: ") {
-		t.Errorf("agit commit lost its trailer:\n%s", msg)
+	if msg := mustRunIn(t, dir, "git", "log", "-1", "--format=%B"); strings.Count(msg, "Agit-Context-ID: ") != 1 {
+		t.Errorf("agit commit must carry exactly its own trailer:\n%s", msg)
 	}
 
 	// 4. agit commit consumed it too, so the next plain commit gets nothing.
@@ -751,11 +847,13 @@ func TestPostCommitHookEndToEnd(t *testing.T) {
 	}
 
 	out = mustRunIn(t, dir, bin, "hooks", "uninstall")
-	if !strings.Contains(out, "removed post-commit hook") {
+	if !strings.Contains(out, "removed post-commit hook") || !strings.Contains(out, "removed commit-msg hook") {
 		t.Errorf("hooks uninstall output: %s", out)
 	}
-	if _, err := os.Stat(filepath.Join(dir, ".git", "hooks", "post-commit")); !os.IsNotExist(err) {
-		t.Errorf("hook file remains after uninstall: %v", err)
+	for _, name := range []string{"post-commit", "commit-msg"} {
+		if _, err := os.Stat(filepath.Join(dir, ".git", "hooks", name)); !os.IsNotExist(err) {
+			t.Errorf("%s hook file remains after uninstall: %v", name, err)
+		}
 	}
 }
 

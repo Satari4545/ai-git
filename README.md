@@ -241,8 +241,9 @@ migrate (`agit doctor` flags it).
 
 ### Plain `git commit` with hooks
 
-`agit hooks install` adds a `post-commit` hook. After each commit, the hook
-attaches the recorded context as a note, but only when the context is fresh
+`agit hooks install` adds `post-commit` and `commit-msg` hooks. After each
+commit, they attach the recorded context as a note, named in an
+`Agit-Context-ID:` trailer, but only when the context is fresh
 (recorded in the last 10 minutes) and not yet used by another commit. It never
 blocks or fails a commit and never calls the agent. If you already have a sh
 `post-commit` hook, ai-git adds a delimited block to it, and
@@ -256,7 +257,8 @@ stale (older than 10 minutes), or already used by another commit. Override
 with `--allow-missing-context` or `--allow-stale-context`. When the message is
 given with `-m` or comes from the agent's suggestion, `agit commit` appends an
 `Agit-Context-ID:` trailer, so the commit hash itself commits to the context
-ID. Commits made through the hook get a note but no trailer.
+ID. Commits made through the hooks get the same trailer (not with
+`--no-verify`).
 
 ## How is this different?
 

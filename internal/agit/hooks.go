@@ -17,48 +17,80 @@ import (
 
 // The post-commit hook lets plain `git commit` attach recorded agent
 // context, so context is not lost when agents or humans skip `agit commit`.
+// The commit-msg hook adds the Agit-Context-ID trailer naming the note
+// post-commit will attach (see hooktrailer.go), so such a commit, like one
+// made with `agit commit`, shows that it has context even where the note
+// was never pushed.
 //
-// agit owns only a delimited block inside the hook file. It never replaces
+// agit owns only a delimited block inside each hook file. It never replaces
 // a user's hook: an existing sh hook gets the block inserted after its
 // shebang, a non-sh hook is refused, and uninstall removes only the block
 // (and the file, only when agit created it and nothing else remains).
 
 const (
-	postCommitHookName = "post-commit"
-	hookBlockBegin     = "# >>> agit >>>"
-	hookBlockEnd       = "# <<< agit <<<"
-	hookCreatedMarker  = "# agit created this file; uninstall deletes it when nothing else remains."
-	hookBinAssignment  = "  agit_hook_bin="
-	hookShebang        = "#!/bin/sh"
+	hookBlockBegin    = "# >>> agit >>>"
+	hookBlockEnd      = "# <<< agit <<<"
+	hookCreatedMarker = "# agit created this file; uninstall deletes it when nothing else remains."
+	hookBinAssignment = "  agit_hook_bin="
+	hookShebang       = "#!/bin/sh"
 )
 
-// postCommitHookBlock is the sh snippet agit owns. It must never fail or
+// agitHook is one git hook agit manages.
+type agitHook struct {
+	name    string // the git hook, and the `agit hook <name>` subcommand it runs
+	purpose string // what the block does, for its comment
+	args    string // sh arguments the block passes on to agit
+}
+
+var (
+	postCommitHook = agitHook{
+		name:    "post-commit",
+		purpose: "Attaches recorded agent context to commits made with plain git commit.",
+	}
+	commitMsgHook = agitHook{
+		name:    "commit-msg",
+		purpose: "Adds an Agit-Context-ID trailer when post-commit will attach agent context.",
+		args:    ` "$1"`,
+	}
+	// managedHooks is every hook `agit hooks install` writes, in order.
+	managedHooks = []agitHook{postCommitHook, commitMsgHook}
+)
+
+func (h agitHook) command() string {
+	return "agit hook " + h.name + h.args
+}
+
+// hookBlock is the sh snippet agit owns in hook h. It must never fail or
 // block the commit: every command is guarded, it never exits (so it is
 // safe at the top of a user's script), and it skips entirely under
-// `agit commit`, which attaches its own note.
-func postCommitHookBlock(binPath string, created bool) string {
+// `agit commit`, which adds its own trailer and note.
+func hookBlock(h agitHook, binPath string, created bool) string {
 	var b strings.Builder
 	b.WriteString(hookBlockBegin + "\n")
 	if created {
 		b.WriteString(hookCreatedMarker + "\n")
 	}
 	b.WriteString(`# Installed by "agit hooks install"; remove with "agit hooks uninstall".
-# Attaches recorded agent context to commits made with plain git commit.
+# ` + h.purpose + `
 # It never fails or blocks the commit.
 if [ "${` + commitInProgressEnv + `:-}" != "1" ]; then
 ` + hookBinAssignment + shSingleQuote(binPath) + `
   if [ -n "$agit_hook_bin" ] && [ -x "$agit_hook_bin" ]; then
-    "$agit_hook_bin" hook post-commit || true
+    "$agit_hook_bin" hook ` + h.name + h.args + ` || true
   elif command -v agit >/dev/null 2>&1; then
-    agit hook post-commit || true
+    agit hook ` + h.name + h.args + ` || true
   else
-    echo "agit: post-commit hook skipped: agit not found (re-run agit hooks install)" >&2
+    echo "agit: ` + h.name + ` hook skipped: agit not found (re-run agit hooks install)" >&2
   fi
   unset agit_hook_bin
 fi
 `)
 	b.WriteString(hookBlockEnd + "\n")
 	return b.String()
+}
+
+func postCommitHookBlock(binPath string, created bool) string {
+	return hookBlock(postCommitHook, binPath, created)
 }
 
 // shSingleQuote quotes s for POSIX sh. Windows paths use forward slashes,
@@ -93,71 +125,95 @@ func Hooks(args []string) error {
 	return errors.New("usage: agit hooks install|uninstall|status")
 }
 
-// HooksInstall installs the post-commit hook, invoking this binary by its
-// absolute path (falling back to agit on PATH if that path disappears).
+// HooksInstall installs the post-commit and commit-msg hooks, invoking
+// this binary by its absolute path (falling back to agit on PATH if that
+// path disappears). A hook agit refuses to edit does not stop the other.
 func HooksInstall() error {
 	bin, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("cannot locate the agit binary: %w", err)
 	}
-	result, hookPath, err := installPostCommitHook(bin)
-	if err != nil {
-		return err
+	var failed []error
+	dir := ""
+	installed := map[string]bool{}
+	for _, h := range managedHooks {
+		result, hookPath, err := installHook(h, bin)
+		if err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		dir = filepath.Dir(hookPath)
+		installed[h.name] = true
+		switch result {
+		case hookCreated:
+			fmt.Printf("agit: installed %s hook: %s\n", h.name, hookPath)
+		case hookInserted:
+			fmt.Printf("agit: added agit block to your existing %s hook: %s\n", h.name, hookPath)
+		case hookUpdated:
+			fmt.Printf("agit: updated %s hook: %s\n", h.name, hookPath)
+		case hookUnchanged:
+			fmt.Printf("agit: %s hook already installed: %s\n", h.name, hookPath)
+		}
 	}
-	switch result {
-	case hookCreated:
-		fmt.Println("agit: installed post-commit hook:", hookPath)
-	case hookInserted:
-		fmt.Println("agit: added agit block to your existing post-commit hook:", hookPath)
-	case hookUpdated:
-		fmt.Println("agit: updated post-commit hook:", hookPath)
-	case hookUnchanged:
-		fmt.Println("agit: post-commit hook already installed:", hookPath)
+	if dir != "" {
+		printHooksPathNotes(dir)
 	}
-	printHooksPathNotes(filepath.Dir(hookPath))
-	fmt.Println("agit: plain `git commit` now attaches fresh, unused agent context as a note")
-	return nil
+	switch {
+	case installed[postCommitHook.name] && installed[commitMsgHook.name]:
+		fmt.Println("agit: plain `git commit` now attaches fresh, unused agent context as a note and names it in an Agit-Context-ID trailer")
+	case installed[postCommitHook.name]:
+		fmt.Println("agit: plain `git commit` now attaches fresh, unused agent context as a note, without an Agit-Context-ID trailer")
+	}
+	return errors.Join(failed...)
 }
 
 func HooksUninstall() error {
-	result, hookPath, err := uninstallPostCommitHook()
-	if err != nil {
-		return err
+	var failed []error
+	for _, h := range managedHooks {
+		result, hookPath, err := uninstallHook(h)
+		if err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		switch result {
+		case hookRemovedFile:
+			fmt.Printf("agit: removed %s hook: %s\n", h.name, hookPath)
+		case hookRemovedBlock:
+			fmt.Printf("agit: removed agit block, kept the rest of your %s hook: %s\n", h.name, hookPath)
+		case hookNotInstalled:
+			fmt.Printf("agit: %s hook not installed: %s\n", h.name, hookPath)
+		}
 	}
-	switch result {
-	case hookRemovedFile:
-		fmt.Println("agit: removed post-commit hook:", hookPath)
-	case hookRemovedBlock:
-		fmt.Println("agit: removed agit block, kept the rest of your post-commit hook:", hookPath)
-	case hookNotInstalled:
-		fmt.Println("agit: post-commit hook not installed:", hookPath)
-	}
-	return nil
+	return errors.Join(failed...)
 }
 
 func HooksStatus() error {
-	st, err := postCommitHookState()
-	if err != nil {
-		return err
-	}
 	fmt.Println("AGIT HOOKS STATUS")
-	fmt.Println("Hooks dir:", st.Dir)
-	if st.HooksPathConfig != "" {
-		fmt.Println("core.hooksPath:", st.HooksPathConfig)
-	}
-	switch {
-	case st.Installed:
-		fmt.Println("post-commit: installed")
-		fmt.Println("agit binary:", fallback(st.BinPath, "agit on PATH"))
-		if st.BinPath != "" && !st.BinExists {
-			fmt.Println("warning: that binary is missing; the hook falls back to agit on PATH (re-run agit hooks install)")
+	for i, h := range managedHooks {
+		st, err := hookState(h)
+		if err != nil {
+			return err
 		}
-	case st.Exists && !st.ShellScript:
-		fmt.Println("post-commit: not installed (existing hook is not a sh script; agit will not modify it)")
-	case st.Exists:
-		fmt.Println("post-commit: not installed (existing hook found; agit hooks install adds a block to it)")
-	default:
-		fmt.Println("post-commit: not installed (run agit hooks install)")
+		if i == 0 {
+			fmt.Println("Hooks dir:", st.Dir)
+			if st.HooksPathConfig != "" {
+				fmt.Println("core.hooksPath:", st.HooksPathConfig)
+			}
+		}
+		switch {
+		case st.Installed:
+			fmt.Printf("%s: installed\n", h.name)
+			fmt.Println("agit binary:", fallback(st.BinPath, "agit on PATH"))
+			if st.BinPath != "" && !st.BinExists {
+				fmt.Println("warning: that binary is missing; the hook falls back to agit on PATH (re-run agit hooks install)")
+			}
+		case st.Exists && !st.ShellScript:
+			fmt.Printf("%s: not installed (existing hook is not a sh script; agit will not modify it)\n", h.name)
+		case st.Exists:
+			fmt.Printf("%s: not installed (existing hook found; agit hooks install adds a block to it)\n", h.name)
+		default:
+			fmt.Printf("%s: not installed (run agit hooks install)\n", h.name)
+		}
 	}
 	return nil
 }
@@ -168,11 +224,11 @@ func printHooksPathNotes(dir string) {
 		return
 	}
 	if hooksDirVersioned(dir) {
-		fmt.Println("agit: note: the hooks directory is inside the work tree and may be committed, so the hook calls agit from PATH")
+		fmt.Println("agit: note: the hooks directory is inside the work tree and may be committed, so the hooks call agit from PATH")
 	}
-	fmt.Printf("agit: note: core.hooksPath is set (%s); the hook runs for every repository using that directory\n", hooksPath)
+	fmt.Printf("agit: note: core.hooksPath is set (%s); the hooks run for every repository using that directory\n", hooksPath)
 	if strings.Contains(filepath.ToSlash(dir), ".husky") {
-		fmt.Println("agit: note: Husky may regenerate this directory; if the hook disappears, add `agit hook post-commit || true` to .husky/post-commit")
+		fmt.Println("agit: note: Husky may regenerate this directory; if the hooks disappear, add `agit hook post-commit || true` to .husky/post-commit and `agit hook commit-msg \"$1\" || true` to .husky/commit-msg")
 	}
 }
 
@@ -233,11 +289,15 @@ func pathWithin(p, root string) bool {
 }
 
 func installPostCommitHook(binPath string) (hookResult, string, error) {
+	return installHook(postCommitHook, binPath)
+}
+
+func installHook(h agitHook, binPath string) (hookResult, string, error) {
 	dir, err := gitHooksDir()
 	if err != nil {
 		return 0, "", err
 	}
-	hookPath := filepath.Join(dir, postCommitHookName)
+	hookPath := filepath.Join(dir, h.name)
 
 	// A hooks dir inside the work tree (core.hooksPath=.githooks) is
 	// usually committed: never write this machine's binary path into it.
@@ -250,7 +310,7 @@ func installPostCommitHook(binPath string) (hookResult, string, error) {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return 0, hookPath, err
 		}
-		content := hookShebang + "\n" + postCommitHookBlock(binPath, true)
+		content := hookShebang + "\n" + hookBlock(h, binPath, true)
 		if err := writeFileAtomic(hookPath, []byte(content), 0o755); err != nil {
 			return 0, hookPath, err
 		}
@@ -274,7 +334,7 @@ func installPostCommitHook(binPath string) (hookResult, string, error) {
 
 	if begin >= 0 {
 		created := blockHasCreatedMarker(lines[begin : end+1])
-		block := strings.Split(strings.TrimSuffix(postCommitHookBlock(binPath, created), "\n"), "\n")
+		block := strings.Split(strings.TrimSuffix(hookBlock(h, binPath, created), "\n"), "\n")
 		updated := append(append(append([]string{}, lines[:begin]...), block...), lines[end+1:]...)
 		newContent := strings.Join(updated, "\n")
 		if newContent == content {
@@ -287,17 +347,17 @@ func installPostCommitHook(binPath string) (hookResult, string, error) {
 	}
 
 	if _, ok := hookShellInterpreter(content); !ok {
-		return 0, hookPath, fmt.Errorf("existing post-commit hook %s is not a sh script, so agit will not modify it. Call `agit hook post-commit` from it yourself (ignore its exit status), or move it aside and re-run `agit hooks install`", hookPath)
+		return 0, hookPath, fmt.Errorf("existing %s hook %s is not a sh script, so agit will not modify it. Call `%s` from it yourself (ignore its exit status), or move it aside and re-run `agit hooks install`", h.name, hookPath, h.command())
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm()&0o111 == 0 {
-		return 0, hookPath, fmt.Errorf("existing post-commit hook %s is not executable, so git does not run it and agit will not modify it. Make it executable (chmod +x) or remove it, then re-run `agit hooks install`", hookPath)
+		return 0, hookPath, fmt.Errorf("existing %s hook %s is not executable, so git does not run it and agit will not modify it. Make it executable (chmod +x) or remove it, then re-run `agit hooks install`", h.name, hookPath)
 	}
 
 	// Insert right after the shebang: the block never exits, so the
 	// user's script still runs in full, and running first means a later
 	// `exit` or `exec` in their script cannot skip it.
 	first, rest, _ := strings.Cut(content, "\n")
-	newContent := first + "\n" + postCommitHookBlock(binPath, false) + rest
+	newContent := first + "\n" + hookBlock(h, binPath, false) + rest
 	if err := writeFileAtomic(hookPath, []byte(newContent), info.Mode().Perm()); err != nil {
 		return 0, hookPath, err
 	}
@@ -305,11 +365,15 @@ func installPostCommitHook(binPath string) (hookResult, string, error) {
 }
 
 func uninstallPostCommitHook() (hookResult, string, error) {
+	return uninstallHook(postCommitHook)
+}
+
+func uninstallHook(h agitHook) (hookResult, string, error) {
 	dir, err := gitHooksDir()
 	if err != nil {
 		return 0, "", err
 	}
-	hookPath := filepath.Join(dir, postCommitHookName)
+	hookPath := filepath.Join(dir, h.name)
 
 	raw, err := os.ReadFile(hookPath)
 	if os.IsNotExist(err) {
@@ -442,7 +506,7 @@ func writeFileAtomic(target string, data []byte, perm os.FileMode) error {
 	return os.Rename(tmp.Name(), target)
 }
 
-type postCommitHookStatus struct {
+type hookStatus struct {
 	Dir             string
 	Path            string
 	HooksPathConfig string
@@ -453,12 +517,16 @@ type postCommitHookStatus struct {
 	BinExists       bool
 }
 
-func postCommitHookState() (*postCommitHookStatus, error) {
+func postCommitHookState() (*hookStatus, error) {
+	return hookState(postCommitHook)
+}
+
+func hookState(h agitHook) (*hookStatus, error) {
 	dir, err := gitHooksDir()
 	if err != nil {
 		return nil, err
 	}
-	st := &postCommitHookStatus{Dir: dir, Path: filepath.Join(dir, postCommitHookName)}
+	st := &hookStatus{Dir: dir, Path: filepath.Join(dir, h.name)}
 	st.HooksPathConfig, _ = gitwrap.OutputQuiet("config", "--get", "core.hooksPath")
 
 	raw, err := os.ReadFile(st.Path)
@@ -499,21 +567,55 @@ func checkDoctorPostCommitHook() (doctorStatus, string) {
 	if !st.Installed {
 		return doctorWarn, "plain `git commit` will not attach agent context — run `agit hooks install`"
 	}
-	if st.BinPath != "" && !st.BinExists {
-		if _, err := exec.LookPath("agit"); err != nil {
-			return doctorWarn, fmt.Sprintf("hook calls %s, which is missing, and agit is not on PATH — re-run `agit hooks install`", st.BinPath)
-		}
+	if msg := missingHookBinary(st); msg != "" {
+		return doctorWarn, msg
 	}
 	return doctorPass, st.Path
 }
 
-// postCommitHookHint is agit init's one-line nudge toward the hook; empty
-// once it is installed.
-func postCommitHookHint() string {
-	if st, err := postCommitHookState(); err == nil && st.Installed {
+// checkDoctorCommitMsgHook is agit doctor's trailer check. It only applies
+// once the post-commit hook is installed: without commit-msg, the notes it
+// attaches come with no Agit-Context-ID trailer.
+func checkDoctorCommitMsgHook() (doctorStatus, string) {
+	post, err := postCommitHookState()
+	if err != nil {
+		return doctorWarn, fmt.Sprintf("could not inspect git hooks: %v", err)
+	}
+	if !post.Installed {
+		return doctorSkip, "post-commit hook not installed"
+	}
+	st, err := hookState(commitMsgHook)
+	if err != nil {
+		return doctorWarn, fmt.Sprintf("could not inspect git hooks: %v", err)
+	}
+	if !st.Installed {
+		return doctorWarn, "plain `git commit` attaches context notes without an Agit-Context-ID trailer — run `agit hooks install`"
+	}
+	if msg := missingHookBinary(st); msg != "" {
+		return doctorWarn, msg
+	}
+	return doctorPass, st.Path
+}
+
+func missingHookBinary(st *hookStatus) string {
+	if st.BinPath == "" || st.BinExists {
 		return ""
 	}
-	return "  Plain git commits:   agit hooks install"
+	if _, err := exec.LookPath("agit"); err == nil {
+		return ""
+	}
+	return fmt.Sprintf("hook calls %s, which is missing, and agit is not on PATH — re-run `agit hooks install`", st.BinPath)
+}
+
+// postCommitHookHint is agit init's one-line nudge toward the hooks; empty
+// once both are installed.
+func postCommitHookHint() string {
+	for _, h := range managedHooks {
+		if st, err := hookState(h); err != nil || !st.Installed {
+			return "  Plain git commits:   agit hooks install"
+		}
+	}
+	return ""
 }
 
 // HookPostCommit is `agit hook post-commit`, run by the installed hook
@@ -537,13 +639,31 @@ func runPostCommitHook() error {
 	// Rebases and multi-commit picks replay existing work; the active
 	// context does not describe those commits.
 	if historyRewriteInProgress() {
+		removePendingNote()
 		return nil
 	}
 
 	if _, err := gitwrap.OutputQuiet("notes", "--ref=agit", "list", head); err == nil {
+		removePendingNote()
 		return nil
 	}
 
+	// The note the commit-msg hook named in this commit's trailer.
+	attached, promised, err := attachPendingNote(head)
+	if err != nil {
+		return err
+	}
+	if attached {
+		short, _ := gitwrap.OutputQuiet("rev-parse", "--short", head)
+		fmt.Println("agit: attached context note to", fallback(short, shortSHA(head)))
+		return nil
+	}
+	if promised {
+		return errors.New("the commit's Agit-Context-ID trailer names a context note that no longer matches the commit; no note attached")
+	}
+
+	// No trailer from the commit-msg hook (not installed, --no-verify, a
+	// merge, or a message that already had one): attach without one.
 	ctx, ok, digest, err := loadAgentContextWithDigest()
 	if err != nil {
 		return fmt.Errorf("could not read active agent context: %w", err)

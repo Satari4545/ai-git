@@ -37,17 +37,30 @@
 
 ### Plain `git commit` capture
 
-- `agit hooks install|uninstall|status` manages a `post-commit` hook
-  (honors `core.hooksPath` and worktrees). An existing sh hook gets a
-  delimited `# >>> agit >>>` block. agit refuses to edit hooks in other
-  languages. Uninstall removes only what agit added.
-- The hook runs `agit hook post-commit`. After a plain `git commit`, it
-  attaches fresh, unused agent context to `HEAD` as an AGIT note (no trailer,
-  no amend, no provider call). The hook never fails the commit. Commits made
-  by `agit commit` are skipped (`AGIT_COMMIT_IN_PROGRESS`).
+- `agit hooks install|uninstall|status` manages a `post-commit` and a
+  `commit-msg` hook (honors `core.hooksPath` and worktrees). An existing sh
+  hook gets a delimited `# >>> agit >>>` block. agit refuses to edit hooks in
+  other languages, and still installs the other hook. Uninstall removes only
+  what agit added.
+- The `post-commit` hook runs `agit hook post-commit`. After a plain
+  `git commit`, it attaches fresh, unused agent context to `HEAD` as an AGIT
+  note (no amend, no provider call). The hooks never fail the commit. Commits
+  made by `agit commit` are skipped (`AGIT_COMMIT_IN_PROGRESS`).
+- The `commit-msg` hook (`agit hook commit-msg`) gives those commits the
+  `Agit-Context-ID` trailer `agit commit` adds, so an unpushed note shows up
+  as missing instead of the commit looking context-free. It computes the note
+  before the commit exists and saves it to `.agit/state/pending-note.json`;
+  `post-commit` attaches exactly that note, and only to a commit carrying its
+  trailer and tree, so the trailer always names the attached note. It adds no
+  trailer when there is no fresh, unused context, when the message is empty
+  (the commit still aborts) or already has a trailer, or during a merge or
+  rebase. A note left by an aborted commit is discarded. With `--no-verify`
+  git skips `commit-msg`, and `post-commit` attaches the note without a
+  trailer.
 - Notes record `attachedBy` (`agit-commit` or `post-commit-hook`).
-- `agit init` suggests installing the hook. `agit doctor` warns when it is
-  missing.
+- `agit init` suggests installing the hooks. `agit doctor` warns when the
+  `post-commit` hook is missing, and when it is installed without the
+  `commit-msg` hook.
 
 ### Context consumption
 
@@ -182,6 +195,30 @@
   agit. The JSON shape is unchanged, and the stored note is untouched.
 - `package.json` declares the license as the SPDX id `AGPL-3.0-only`
   instead of the deprecated `AGPL-3.0`.
+- `agit commit -a`, `agit commit <path>` (also `-i`, `-o` and
+  `--pathspec-from-file`) and `agit commit --amend` recorded the wrong file
+  list, status and diffstat in `logicState`. agit read the index before git
+  staged anything, so `-a` recorded only what was already staged (often
+  nothing) and a pathspec commit recorded unrelated staged files. agit now
+  replays the staging `git commit` will do in a temporary copy of the index
+  (your index is never written) and records what the commit contains. An
+  `--amend` is compared with the parent of the commit it replaces.
+- `agit commit -m <msg> -- <path>` failed: agit appended its trailer (and
+  the suggested message) after `--`, where git reads them as pathspecs.
+  agit's options now go before `--`.
+- `agit fetch --all` and `agit pull --all` synced notes from `origin` only.
+  They now sync every remote whose fetch refspecs bring agit notes and print
+  each remote they skip (no notes refspec, or `remote.<name>.skipFetchAll`).
+  `agit fetch --multiple` and remote groups sync each of their remotes.
+  Without a remote argument, `agit fetch`/`agit pull` use the remote git
+  fetched from (`branch.<name>.remote`, the only remote, else `origin`) and
+  `agit push` the one git pushed to (`branch.<name>.pushRemote`,
+  `remote.pushDefault`, then the same), instead of always `origin`.
+  `agit push --repo=<remote>` is honored, and value-taking flags such as
+  `-j 4` or `-o <option>` are no longer mistaken for the remote name.
+- New `agit init --remote <name>` adds the notes refspec to the named
+  remotes only, for fork setups where `upstream` is added after
+  `agit init`.
 
 ### Docs and help
 
