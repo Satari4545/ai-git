@@ -91,6 +91,22 @@ npm pack --ignore-scripts --dry-run
 On Windows, set `git config core.autocrlf false` in your clone, or `gofmt`
 flags every file.
 
+## The README demo GIF
+
+`docs/demo/demo.gif` is rendered with [VHS](https://github.com/charmbracelet/vhs)
+from `docs/demo/demo.tape`. The tape runs `docs/demo/setup.sh` off camera to
+build a throwaway repo, so the GIF shows only real `agit` output. Re-render it
+when you change the tape, or when the output of `agit commit` or `agit why`
+changes:
+
+1. Push a branch that changes `docs/demo/` (any file except the GIF). The
+   `demo` workflow builds `agit` and renders the tape.
+2. Download the result: `gh run download <run-id> -n demo-gif -D docs/demo`.
+3. Look at it, keep it under about 2 MB, and commit it.
+
+To render locally instead, install VHS v2 and ffmpeg, put a freshly built
+`agit` on `PATH`, and run `vhs docs/demo/demo.tape` from the repo root.
+
 ## Pull requests
 
 The [PR template](.github/PULL_REQUEST_TEMPLATE.md) asks for:
