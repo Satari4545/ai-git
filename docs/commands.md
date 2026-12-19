@@ -119,9 +119,13 @@ Prints PASS, WARN, FAIL, or SKIP for each of these checks:
 - notes refspec (FAIL while the old `+refs/notes/agit:refs/notes/agit`
   refspec is configured; `agit init` migrates it)
 - `notes.rewriteRef`
-- bridge configured (WARN when none; the next two checks then SKIP)
+- bridge configured (WARN when none, unless the Claude Code plugin is
+  enabled; the next two checks then SKIP)
 - bridge CLI on `PATH`
 - MCP server installed for the active bridge
+- Claude Code plugin (SKIP when not enabled; WARN when the native
+  `SessionStart` hook or an agit server added with `claude mcp add` is
+  also present)
 - post-commit hook
 - local notes
 - restored checkout context

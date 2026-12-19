@@ -14,7 +14,10 @@ before that version is published to npm.**
 ## Checklist
 
 1. Update `CHANGELOG.md`: move "Unreleased" under a `vX.Y.Z (date)` heading.
-2. Bump `version` in `package.json`.
+2. Bump `version` in `package.json` and in
+   `plugins/agit/.claude-plugin/plugin.json` (the Claude Code plugin). Users
+   get a plugin update only when its version changes, and
+   `go test ./cmd/agit` fails while the two differ.
 3. Validate:
 
    ```sh

@@ -110,7 +110,7 @@ context is still restored and readable via MCP `get_context`.
 
 | Agent | `agit mcp install <target>` | Provider command (`agit commit`) | Checkout feed |
 | --- | --- | --- | --- |
-| Claude Code | `claude`: prints the `claude mcp add` command to run | `claude -p --output-format json` | `SessionStart` hook in `~/.claude/settings.json` injects a compact summary at the next session start; also written to `.agit/state/claude-code-feed.md` |
+| Claude Code | `claude`: prints the `claude mcp add` command to run, or use the [plugin](#claude-code-plugin) | `claude -p --output-format json` | `SessionStart` hook in `~/.claude/settings.json` injects a compact summary at the next session start; also written to `.agit/state/claude-code-feed.md` |
 | Codex | `codex`: writes `~/.codex/config.toml` | `codex exec resume <session>\|--last` | `codex exec resume` into the pinned, the only live, or the most recent session |
 | Cursor | `cursor`: writes `~/.cursor/mcp.json` | `cursor-agent -p --trust` | `cursor-agent --resume <id>`, else `--continue` |
 | Gemini CLI | `gemini`: writes `~/.gemini/settings.json` | `gemini -p` | `gemini --resume <id>`, else `--resume latest` |
@@ -121,6 +121,37 @@ Pin a session with `agit bridge <agent> session set <id>`. Only Codex and Pi
 support `session list`. Any other MCP client can run `agit mcp serve` as a
 stdio server. On Windows, agit runs npm-installed agent CLIs through
 `node.exe` directly, never through `cmd.exe`.
+
+### Claude Code plugin
+
+The plugin bundles the MCP server, the `SessionStart` hook that injects the
+restored checkout context, `/agit:why <file>[:<line>]`, and a skill that has
+Claude call `get_context_for_files` before editing and `record_context`
+before committing. It runs the `agit` on your `PATH` and doesn't include it.
+
+```sh
+npm install -g agentic-git                  # in your shell
+/plugin marketplace add Satari4545/ai-git   # in Claude Code
+/plugin install agit@ai-git
+```
+
+From a shell: `claude plugin marketplace add Satari4545/ai-git && claude
+plugin install agit@ai-git`. Then run `agit init` and `agit hooks install`
+in each repo, as in the [Quickstart](#quickstart-60-seconds).
+
+- **It replaces** `agit mcp install claude` and the hook from
+  `agit bridge claude-code install`. If you set those up earlier, remove them:
+  `claude mcp remove agit --scope user`, and delete the
+  `agit bridge claude-code hook` entry under `SessionStart` in
+  `~/.claude/settings.json`. Until then the plugin's hook stays silent, so
+  context is injected once, but the MCP tools can appear twice. `agit doctor`
+  warns about both. Install the bridge only if you want its `agit commit`
+  provider.
+- **Without `agit` on `PATH`**, the hook exits silently, `/agit:why` says
+  how to install it, and `/mcp` lists the plugin's `agit` server as failed.
+- **On Windows**, the plugin starts the server as `agit`. If `/mcp` shows it
+  failed, run `agit mcp install claude`, which registers the absolute path of
+  `agit.exe`, and turn the plugin's server off in `/mcp`.
 
 ## What gets stored
 
