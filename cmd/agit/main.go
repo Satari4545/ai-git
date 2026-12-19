@@ -82,8 +82,13 @@ func main() {
 				fmt.Fprintln(os.Stderr, "agit context summary error:", err)
 				os.Exit(1)
 			}
+		} else if len(args) > 0 && args[0] == "export" {
+			if err := agit.ContextExport(args[1:]); err != nil {
+				fmt.Fprintln(os.Stderr, "agit context export error:", err)
+				os.Exit(1)
+			}
 		} else {
-			fmt.Println("usage: agit context status|log|carry|summary (see agit --help)")
+			fmt.Println("usage: agit context status|log|carry|summary|export (see agit --help)")
 		}
 	case "why":
 		if err := agit.Why(args); err != nil {
@@ -199,6 +204,8 @@ Share and merge:
                                 Copy a range's notes onto a squash/rebase merge commit.
   agit context summary <base>..<head> [--markdown|--json]
                                 Summarize a range's context (e.g. a PR).
+  agit context export [<base>..<head>|<commit>] [--output <file>]
+                                Export context as Agent Trace records (JSONL).
 
 Agents and config:
   agit bridge list              List agent bridges.
