@@ -27,6 +27,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          # agit has no module dependencies, so there is no go.sum to key a cache on.
+          cache: false
 
       - name: Build agit onto PATH
         run: |

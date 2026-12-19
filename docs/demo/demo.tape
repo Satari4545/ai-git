@@ -22,15 +22,11 @@ Set CursorBlink false
 
 # Build the throwaway repo off camera (see setup.sh).
 Hide
-Type 'cd "$(bash docs/demo/setup.sh)" && export GIT_PAGER=cat && clear'
-Enter
-Wait
-Type `PS2='    '`
-Enter
-Type "clear"
+Type `cd "$(bash docs/demo/setup.sh)" && export GIT_PAGER=cat PS2='    ' && clear`
 Enter
 Wait
 Show
+Sleep 500ms
 
 Type "git status --short"
 Sleep 300ms
@@ -83,4 +79,4 @@ Type "agit why auth/session.go"
 Sleep 300ms
 Enter
 Wait
-Sleep 8s
+Sleep 9s
