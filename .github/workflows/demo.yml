@@ -1,0 +1,48 @@
+name: demo
+
+# Renders the README demo GIF from docs/demo/demo.tape with VHS and uploads
+# it as the `demo-gif` artifact. It never commits: download the artifact,
+# check it, and commit it as docs/demo/demo.gif yourself.
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "docs/demo/**"
+      - "!docs/demo/demo.gif"
+      - ".github/workflows/demo.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    name: Render demo GIF
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build agit onto PATH
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          go build -trimpath -o "$RUNNER_TEMP/bin/agit" ./cmd/agit
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Render docs/demo/demo.gif
+        uses: charmbracelet/vhs-action@0aaf74bab0f8f2acdeb31659800925cce8923073 # v3.0.0
+        with:
+          path: docs/demo/demo.tape
+          version: v2.0.1
+
+      - name: Upload GIF
+        uses: actions/upload-artifact@v4
+        with:
+          name: demo-gif
+          path: docs/demo/demo.gif
+          if-no-files-found: error
