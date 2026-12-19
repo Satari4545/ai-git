@@ -3,6 +3,7 @@ package agit
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -25,7 +26,10 @@ func Commit(args []string) error {
 	}
 
 	refreshedCtx, err := RefreshContextFromProvider(args)
-	if err != nil {
+	providerMissing := error(nil)
+	if errors.Is(err, errProviderNotFound) {
+		providerMissing = err
+	} else if err != nil {
 		return err
 	}
 	if refreshedCtx && !quiet {
@@ -38,6 +42,16 @@ func Commit(args []string) error {
 	}
 
 	commitArgs := stripAgitArgs(args)
+
+	// The provider's CLI is not installed, so it could not be asked. Fresh,
+	// unused context the agent recorded through MCP describes the change as
+	// well, so commit with it; without such context, fail as before.
+	if providerMissing != nil {
+		if !recordedContextUsable(agentCtx, hasAgentCtx, ctxDigest, commitArgs, args) {
+			return fmt.Errorf("%w. No fresh, unused agent context was recorded through MCP to use instead; record it (MCP record_context or 'agit mcp record-context ...'), or skip the provider with '--no-agent-context'", providerMissing)
+		}
+		fmt.Fprintf(os.Stderr, "agit: warning: %v; using the agent context recorded through MCP\n", providerMissing)
+	}
 
 	// Context already attached to a commit is not reused: treat it like
 	// missing context. Exceptions: the provider just refreshed it, or this
@@ -125,6 +139,19 @@ func Commit(args []string) error {
 	}
 
 	return nil
+}
+
+// recordedContextUsable reports whether the active context would pass the
+// checks below as it is: present, not consumed by another commit (unless
+// this amends that commit), and fresh (or --allow-stale-context).
+func recordedContextUsable(ctx *AgentContext, ok bool, digest string, commitArgs, args []string) bool {
+	if !ok {
+		return false
+	}
+	if marker, consumed := contextConsumption(digest); consumed && !amendsConsumingCommit(commitArgs, marker) {
+		return false
+	}
+	return validateContextFreshness(ctx, args) == nil
 }
 
 // amendsConsumingCommit reports whether commitArgs amend HEAD and HEAD is

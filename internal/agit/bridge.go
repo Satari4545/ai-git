@@ -94,6 +94,12 @@ func ActiveBridge() (AgentBridge, error) {
 // the command is anything else.
 func bridgeFromContextCommand() string {
 	command, _ := gitwrap.OutputQuiet("config", "--get", "agit.contextCommand")
+	return bridgeNameFromCommand(command)
+}
+
+// bridgeNameFromCommand returns the registered bridge a provider command
+// runs ("agit bridge <name> provider"), or "".
+func bridgeNameFromCommand(command string) string {
 	name, ok := strings.CutPrefix(strings.TrimSpace(command), "agit bridge ")
 	if !ok {
 		return ""

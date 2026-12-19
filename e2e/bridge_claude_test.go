@@ -196,3 +196,33 @@ func TestClaudeCodeHookFitsLargeContext(t *testing.T) {
 		}
 	}
 }
+
+// TestClaudeCodeProviderCLIMissing: with the Claude Code bridge installed
+// but no claude CLI on PATH, agit commit uses fresh context the agent
+// recorded through MCP (with a one-line warning), and fails as before when
+// there is none.
+func TestClaudeCodeProviderCLIMissing(t *testing.T) {
+	t.Parallel()
+
+	u := newUser(t, "Alice")
+	repo := u.initRepo(filepath.Join(tempDir(t), "repo"))
+	u.mustAgit(repo, "init")
+	u.commitFile(repo, "README.md", "readme\n", "seed")
+	u.mustAgit(repo, "bridge", "claude-code", "install")
+
+	testutil.WriteFile(t, filepath.Join(repo, "upload.go"), "package upload\n")
+	u.git(repo, "add", "upload.go")
+	r := u.agit(repo, "commit", "-m", "Add retry to uploads")
+	if r.code == 0 || !strings.Contains(r.stderr, "Claude Code CLI") || !strings.Contains(r.stderr, "record_context") {
+		t.Fatalf("commit without claude and without recorded context must fail naming the CLI, got exit %d:\n%s", r.code, r)
+	}
+
+	u.recordContext(repo, map[string]string{"provider": "claude-code", "intent": "Add retry to uploads", "files": "upload.go"})
+	r = u.mustAgit(repo, "commit", "-m", "Add retry to uploads")
+	if !strings.Contains(r.stderr, "warning") || !strings.Contains(r.stderr, "Claude Code CLI") || strings.Count(strings.TrimSpace(r.stderr), "\n") != 0 {
+		t.Errorf("want one warning line about the missing CLI, got stderr:\n%s", r.stderr)
+	}
+	if got := str(t, u.noteJSON(repo, "HEAD"), "agentContext", "intentSummary"); got != "Add retry to uploads" {
+		t.Errorf("note intent = %q, want the recorded context", got)
+	}
+}
