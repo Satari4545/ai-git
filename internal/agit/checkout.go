@@ -18,6 +18,9 @@ type RestoredCheckoutContext struct {
 	Branch        string          `json:"branch,omitempty"`
 	RestoredAt    string          `json:"restoredAt"`
 	Note          json.RawMessage `json:"note"`
+	// NoteRef is set when the note came from a remote-tracking notes ref
+	// (a teammate's context fetched by plain `git fetch`, not merged yet).
+	NoteRef string `json:"noteRef,omitempty"`
 }
 
 func Checkout(args []string) error {
@@ -27,13 +30,17 @@ func Checkout(args []string) error {
 		return err
 	}
 
-	restored, err := RestoreHEADContext()
+	restored, ref, err := restoreHEADContext()
 	if err != nil {
 		return err
 	}
 
 	if restored {
-		fmt.Println("agit: restored checkout context from HEAD")
+		if ref != NotesRef {
+			fmt.Printf("agit: restored checkout context from HEAD (from %s; `agit fetch` merges it into your notes)\n", ref)
+		} else {
+			fmt.Println("agit: restored checkout context from HEAD")
+		}
 		// Restore and feed are decoupled: the restored context stays in
 		// checkout.json no matter the feed decision, so get_context and
 		// agent hooks keep working even when the feed is skipped.
@@ -130,24 +137,32 @@ func feedCheckoutContextOrWarn() {
 }
 
 func RestoreHEADContext() (bool, error) {
+	restored, _, err := restoreHEADContext()
+	return restored, err
+}
+
+// restoreHEADContext also reports the notes ref the note came from: the
+// local ref, or a remote-tracking ref when only a plain `git fetch` brought
+// the context in.
+func restoreHEADContext() (bool, string, error) {
 	head, err := gitwrap.OutputQuiet("rev-parse", "HEAD")
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 
-	note, err := gitwrap.OutputQuiet("notes", "--ref=agit", "show", head)
-	if err != nil || note == "" {
+	note, ref, ok := new(agitNotesReader).raw(head)
+	if !ok {
 		// No note: clear any stale restored state so later reads
 		// (manual feed verbs, agent hooks) never see a previous checkout.
 		_ = os.Remove(checkoutStatePath())
-		return false, nil
+		return false, "", nil
 	}
 
 	// Tolerant of concatenated notes (rebase squash/fixup with
 	// notes.rewriteRef): they restore as one merged logical note.
 	rawNote, err := parseAgitNote([]byte(note))
 	if err != nil {
-		return false, fmt.Errorf("invalid AGIT note on HEAD: %w", err)
+		return false, "", fmt.Errorf("invalid AGIT note on HEAD: %w", err)
 	}
 
 	branch, _ := gitwrap.OutputQuiet("branch", "--show-current")
@@ -159,22 +174,25 @@ func RestoreHEADContext() (bool, error) {
 		RestoredAt:    time.Now().UTC().Format(time.RFC3339),
 		Note:          rawNote,
 	}
+	if ref != NotesRef {
+		restored.NoteRef = ref
+	}
 
 	raw, err := json.MarshalIndent(restored, "", "  ")
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	if err := os.MkdirAll(filepath.Join(".agit", "state"), 0755); err != nil {
-		return false, err
+		return false, "", err
 	}
 
 	path := checkoutStatePath()
 	if err := os.WriteFile(path, raw, 0644); err != nil {
-		return false, err
+		return false, "", err
 	}
 
-	return true, nil
+	return true, ref, nil
 }
 
 // checkoutStatePath is the well-known location of the restored checkout

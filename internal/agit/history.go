@@ -125,6 +125,7 @@ func walkContextLogEntries(maxCount int, rev string, since string, paths []strin
 	}
 
 	entries := make([]contextLogEntry, 0, maxCount)
+	notes := new(agitNotesReader)
 	for _, line := range strings.Split(out, "\n") {
 		fields := strings.Split(line, "\x00")
 		if len(fields) != 4 {
@@ -137,8 +138,8 @@ func walkContextLogEntries(maxCount int, rev string, since string, paths []strin
 			Subject: fields[3],
 		}
 
-		noteRaw, noteErr := gitwrap.OutputQuiet("notes", "--ref=agit", "show", entry.Commit)
-		if noteErr != nil || noteRaw == "" {
+		noteRaw, _, ok := notes.raw(entry.Commit)
+		if !ok {
 			entries = append(entries, entry)
 			continue
 		}

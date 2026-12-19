@@ -62,12 +62,12 @@ func TestInitAddsNotesRefspecWhenOriginExists(t *testing.T) {
 
 	found := false
 	for _, s := range fetchRefspecs(t, dir) {
-		if s == notesFetchRefspec {
+		if s == notesFetchRefspec("origin") {
 			found = true
 		}
 	}
 	if !found {
-		t.Errorf("notes refspec %q not found in remote.origin.fetch", notesFetchRefspec)
+		t.Errorf("notes refspec %q not found in remote.origin.fetch", notesFetchRefspec("origin"))
 	}
 }
 
@@ -85,7 +85,7 @@ func TestInitIsIdempotent(t *testing.T) {
 
 	count := 0
 	for _, s := range fetchRefspecs(t, dir) {
-		if s == notesFetchRefspec {
+		if s == notesFetchRefspec("origin") {
 			count++
 		}
 	}

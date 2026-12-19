@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 
 	gitwrap "github.com/Satari4545/ai-git/internal/git"
@@ -45,15 +46,91 @@ type noteObject map[string]json.RawMessage
 // note. ok is false when the commit has no note (or an empty one), matching
 // how the original readers treated a failed `git notes show`.
 func readAgitNote(commit string) (note json.RawMessage, ok bool, err error) {
-	raw, err := gitwrap.OutputQuiet("notes", "--ref=agit", "show", commit)
-	if err != nil || raw == "" {
+	return new(agitNotesReader).read(commit)
+}
+
+type gitRunner func(args ...string) (string, error)
+
+// agitNotesReader reads AGIT notes the way every agit reader should see
+// them: the local refs/notes/agit first, then, for a commit with no local
+// note, the remote-tracking notes refs that plain `git fetch` updates (see
+// notesync.go). Local wins because it already holds everything merged so
+// far; the tracking refs only fill gaps until agit merges them. Reuse one
+// reader per operation: it indexes the tracking refs once, on first miss.
+type agitNotesReader struct {
+	loaded   bool
+	tracking map[string]noteLocation
+}
+
+// noteLocation is where a note lives: its notes ref and blob.
+type noteLocation struct {
+	ref  string
+	blob string
+}
+
+// raw returns the raw note text on commit and the notes ref it came from.
+func (r *agitNotesReader) raw(commit string) (raw string, ref string, ok bool) {
+	if out, err := gitwrap.OutputQuiet("notes", "--ref=agit", "show", commit); err == nil && out != "" {
+		return out, NotesRef, true
+	}
+	if !r.loaded {
+		r.loaded = true
+		r.tracking = map[string]noteLocation{}
+		for _, ref := range notesTrackingRefs(gitwrap.OutputQuiet) {
+			_ = indexNotes(gitwrap.OutputQuiet, ref, r.tracking)
+		}
+	}
+	if len(r.tracking) == 0 {
+		return "", "", false
+	}
+	sha := commit
+	if !isCommitHex(sha) {
+		resolved, err := gitwrap.OutputQuiet("rev-parse", "--verify", "--quiet", commit)
+		if err != nil {
+			return "", "", false
+		}
+		sha = resolved
+	}
+	loc, found := r.tracking[sha]
+	if !found {
+		return "", "", false
+	}
+	out, err := gitwrap.OutputQuiet("cat-file", "blob", loc.blob)
+	if err != nil || out == "" {
+		return "", "", false
+	}
+	return out, loc.ref, true
+}
+
+func (r *agitNotesReader) read(commit string) (json.RawMessage, bool, error) {
+	raw, _, ok := r.raw(commit)
+	if !ok {
 		return nil, false, nil
 	}
-	note, err = parseAgitNote([]byte(raw))
+	note, err := parseAgitNote([]byte(raw))
 	if err != nil {
 		return nil, true, err
 	}
 	return note, true, nil
+}
+
+// indexNotes adds ref's notes (annotated object -> note blob) to index.
+// Entries already present win, so index refs in priority order.
+func indexNotes(run gitRunner, ref string, index map[string]noteLocation) error {
+	out, err := run("notes", "--ref="+ref, "list")
+	if err != nil {
+		return err
+	}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 2 {
+			continue
+		}
+		if _, ok := index[fields[1]]; !ok {
+			index[fields[1]] = noteLocation{ref: ref, blob: fields[0]}
+		}
+	}
+	return nil
 }
 
 // parseAgitNote decodes raw note text holding one or more concatenated JSON

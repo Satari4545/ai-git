@@ -187,14 +187,17 @@ func DebugHEAD() error {
 		return err
 	}
 
-	note, err := gitwrap.Output("notes", "--ref=agit", "show", head)
-	if err != nil {
+	note, ref, ok := new(agitNotesReader).raw(head)
+	if !ok {
 		fmt.Println("No agit note found on HEAD.")
 		return nil
 	}
 
 	fmt.Println("AGIT DEBUG")
 	fmt.Println("Commit:", head)
+	if ref != NotesRef {
+		fmt.Printf("Source: %s (not merged into %s yet; run agit fetch)\n", ref, NotesRef)
+	}
 
 	merged, count, err := parseAgitNoteCount([]byte(note))
 	switch {

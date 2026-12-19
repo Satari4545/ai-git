@@ -76,18 +76,39 @@ func checkDoctorGitRepo() (doctorStatus, string) {
 	return doctorFail, "not in a git repo — run `agit init` (it runs git init for you)"
 }
 
+// checkDoctorNotesRefspec fails on the legacy forced refspec (plain
+// `git fetch`/`git pull` silently drop unpushed context) and warns when a
+// remote lacks the tracking refspec or another refspec writes straight into
+// refs/notes/agit.
 func checkDoctorNotesRefspec() (doctorStatus, string) {
 	remotes, _ := gitwrap.OutputQuiet("remote")
-	if strings.TrimSpace(remotes) == "" {
+	names := strings.Fields(remotes)
+	if len(names) == 0 {
 		return doctorPass, "no remotes configured; `agit fetch`/`agit push` sync notes explicitly"
 	}
-	fetch, _ := gitwrap.OutputQuiet("config", "--get-regexp", `^remote\..*\.fetch$`)
-	for _, line := range strings.Split(fetch, "\n") {
-		if strings.Contains(line, NotesRef) {
-			return doctorPass, ""
+	status := doctorPass
+	var problems []string
+	worsen := func(s doctorStatus) {
+		if s == doctorFail || status == doctorPass {
+			status = s
 		}
 	}
-	return doctorWarn, "plain `git fetch` will skip agit notes — run `agit init` to add the notes refspec"
+	for _, name := range names {
+		report := inspectNotesRefspecs(name, remoteFetchRefspecs(name))
+		switch {
+		case report.legacy:
+			worsen(doctorFail)
+			problems = append(problems, fmt.Sprintf("'%s' force-fetches %s over your local notes, so plain `git fetch`/`git pull` drop unpushed context — run `agit init` to migrate it", name, NotesRef))
+		case !report.tracking:
+			worsen(doctorWarn)
+			problems = append(problems, fmt.Sprintf("plain `git fetch` from '%s' skips agit notes — run `agit init` to add the notes refspec", name))
+		}
+		for _, spec := range report.direct {
+			worsen(doctorWarn)
+			problems = append(problems, fmt.Sprintf("'%s' refspec %q fetches straight into %s and can overwrite unpushed notes — fetch into %s instead", name, spec, NotesRef, notesTrackingPrefix+name+"/"))
+		}
+	}
+	return status, strings.Join(problems, "\n       ")
 }
 
 func checkDoctorNotesRewriteRef() (doctorStatus, string) {

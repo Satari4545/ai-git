@@ -9,18 +9,19 @@ import (
 
 const NotesRef = "refs/notes/agit"
 
-// Plain `git fetch` never fetches refs/notes/agit unless the refspec is
-// configured; without the explicit notes fetch below, context notes silently
-// never reach the receiving machine and the handoff loop breaks there.
+// Plain `git fetch` skips refs/notes/agit unless `agit init` configured the
+// notes refspec, and even then only updates the remote-tracking notes ref.
+// agit fetch and pull also merge the remote's notes into the local ref, so
+// context reaches this machine without ever replacing unpushed local notes.
 func Fetch(args []string) error {
-	if err := gitwrap.Run(append([]string{"fetch"}, args...)...); err != nil {
+	if err := keepLocalNotes(func() error { return gitwrap.Run(append([]string{"fetch"}, args...)...) }); err != nil {
 		return err
 	}
 	return fetchNotes(remoteFromArgs(args))
 }
 
 func Pull(args []string) error {
-	if err := gitwrap.Run(append([]string{"pull"}, args...)...); err != nil {
+	if err := keepLocalNotes(func() error { return gitwrap.Run(append([]string{"pull"}, args...)...) }); err != nil {
 		return err
 	}
 	return fetchNotes(remoteFromArgs(args))
@@ -51,25 +52,28 @@ func remoteFromArgs(args []string) string {
 	return "origin"
 }
 
-// A remote with no agit notes is not an error: it means no context exists yet.
+// fetchNotes merges the remote's agit notes into the local ref. A remote
+// with no agit notes is not an error: it means no context exists yet.
 func fetchNotes(remote string) error {
 	if !hasRemote(remote) {
 		fmt.Printf("agit: no '%s' remote configured, skipping logic notes\n", remote)
 		return nil
 	}
 	fmt.Println("agit: fetching logic notes")
-	out, err := gitwrap.OutputQuiet("ls-remote", remote, NotesRef)
+	result, err := syncNotesFromRemote(remote)
 	if err != nil {
 		return err
 	}
-	if out == "" {
+	switch result {
+	case notesSyncNoRemoteNotes:
 		fmt.Println("agit: no logic notes on remote")
-		return nil
+	case notesSyncUpToDate:
+		fmt.Println("agit: logic notes already up to date")
+	case notesSyncUpdated:
+		fmt.Println("agit: fetched logic notes")
+	case notesSyncMerged:
+		fmt.Println("agit: merged remote logic notes with your local ones")
 	}
-	if err := gitwrap.Run("fetch", remote, NotesRef+":"+NotesRef); err != nil {
-		return err
-	}
-	fmt.Println("agit: fetched logic notes")
 	return nil
 }
 

@@ -266,10 +266,10 @@ func TestCarryPushRetriesAfterConcurrentNotesPush(t *testing.T) {
 	testutil.RunGit(t, other, "fetch", "-q", bare, "+refs/heads/*:refs/heads/*", "+"+NotesRef+":"+NotesRef)
 
 	pushes := 0
-	oldBefore, oldBackoff := carryBeforePush, carryPushBackoff
-	t.Cleanup(func() { carryBeforePush, carryPushBackoff = oldBefore, oldBackoff })
-	carryPushBackoff = func(int) {}
-	carryBeforePush = func() {
+	oldBefore, oldBackoff := notesBeforePush, notesPushBackoff
+	t.Cleanup(func() { notesBeforePush, notesPushBackoff = oldBefore, oldBackoff })
+	notesPushBackoff = func(int) {}
+	notesBeforePush = func() {
 		pushes++
 		if pushes == 1 {
 			testutil.RunGit(t, other, "notes", "--ref=agit", "add", "-m", `{"contextID":"ctx_sha256:teammate"}`, p.base)
@@ -292,8 +292,8 @@ func TestCarryPushRetriesAfterConcurrentNotesPush(t *testing.T) {
 	if got := testutil.RunGit(t, check, "notes", "--ref=agit", "show", squash); !strings.Contains(got, "carriedFrom") {
 		t.Errorf("carried note not on remote: %q", got)
 	}
-	if got := testutil.RunGit(t, p.dir, "for-each-ref", notesIncomingRef); strings.TrimSpace(got) != "" {
-		t.Errorf("scratch ref %s left behind", notesIncomingRef)
+	if got := testutil.RunGit(t, p.dir, "for-each-ref", notesScratchRef, notesPreFetchRef); strings.TrimSpace(got) != "" {
+		t.Errorf("scratch notes refs left behind: %s", got)
 	}
 }
 
