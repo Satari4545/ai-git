@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "agit": {
+      "command": "agit",
+      "args": ["mcp", "serve"]
+    }
+  }
+}

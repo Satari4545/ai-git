@@ -1,0 +1,13 @@
+{
+  "name": "agit",
+  "version": "0.3.0",
+  "description": "Git shows what changed; agit records why. Adds the agit MCP server (record_context, get_context_for_files, ...), injects the restored checkout context at session start, and adds /agit:why. Needs the agit CLI on PATH: npm install -g agentic-git.",
+  "author": {
+    "name": "Satari4545",
+    "url": "https://github.com/Satari4545"
+  },
+  "homepage": "https://github.com/Satari4545/ai-git#claude-code-plugin",
+  "repository": "https://github.com/Satari4545/ai-git",
+  "license": "AGPL-3.0-only",
+  "keywords": ["git", "git-notes", "mcp", "context", "handoff", "ai-agents"]
+}
