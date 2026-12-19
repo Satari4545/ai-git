@@ -106,9 +106,13 @@ install` adds two optional features:
 - **Checkout feed:** `agit checkout` delivers the restored context to the
   agent.
 
+Checkout never runs an agent unless you picked one: run
+`agit bridge <agent> install` to enable the checkout feed. Without a bridge,
+context is still restored and readable via MCP `get_context`.
+
 | Agent | `agit mcp install <target>` | Provider command (`agit commit`) | Checkout feed |
 | --- | --- | --- | --- |
-| Claude Code | `claude`: prints the `claude mcp add` command to run | `claude -p --output-format json` | `SessionStart` hook in `~/.claude/settings.json` injects it at the next session start; also written to `.agit/state/claude-code-feed.md` |
+| Claude Code | `claude`: prints the `claude mcp add` command to run | `claude -p --output-format json` | `SessionStart` hook in `~/.claude/settings.json` injects a compact summary at the next session start; also written to `.agit/state/claude-code-feed.md` |
 | Codex | `codex`: writes `~/.codex/config.toml` | `codex exec resume <session>\|--last` | `codex exec resume` into the pinned, the only live, or the most recent session |
 | Cursor | `cursor`: writes `~/.cursor/mcp.json` | `cursor-agent -p --trust` | `cursor-agent --resume <id>`, else `--continue` |
 | Gemini CLI | `gemini`: writes `~/.gemini/settings.json` | `gemini -p` | `gemini --resume <id>`, else `--resume latest` |
@@ -117,7 +121,8 @@ install` adds two optional features:
 
 Pin a session with `agit bridge <agent> session set <id>`. Only Codex and Pi
 support `session list`. Any other MCP client can run `agit mcp serve` as a
-stdio server.
+stdio server. On Windows, agit runs npm-installed agent CLIs through
+`node.exe` directly, never through `cmd.exe`.
 
 ## What gets stored
 
@@ -175,8 +180,9 @@ item per line.
   --short` listing, and a diffstat (line counts).
 - **Secrets are redacted** before anything is written: private keys, OpenAI,
   GitHub, AWS, Stripe, and Slack tokens, `password=`/`token=`-style
-  assignments, and credentials in URLs. Redaction is on by default. It's best
-  effort, so treat notes like commit messages.
+  assignments, and credentials in URLs. Redaction is on by default, and
+  context handed to an agent is redacted again, since it may be a
+  teammate's. It's best effort, so treat notes like commit messages.
 - **Size-capped:** 500 characters for the intent, 2,000 each for the planned
   and actual delta, at most 20 items of 200 characters per list, and 32 KB per
   context.
@@ -200,18 +206,27 @@ agit why internal/auth.go --json      # stable JSON (agit.why.v0)
 ```
 
 Commits without context are skipped. For each path, `agit why` examines at
-most 200 commits and returns at most 50 (10 by default). `agit why` reads local notes, so run `agit fetch`
-first to see teammates' context.
+most 200 commits and returns at most 50 (10 by default). It also reads the
+teammates' notes a plain `git fetch` brought in.
 
 ### Handoff on checkout
 
 `agit checkout <branch>` restores the note on `HEAD` into
-`.agit/state/checkout.json`, where MCP `get_context` reads it. It also feeds
-the note to the active bridge's agent, unless you turn that off
-(`agit config checkout-feed disable|prompt`, or `--no-feed-context` for one
-checkout). A failed feed only prints a warning. If you haven't run
-`agit bridge <agent> install`, the feed targets Codex, so disable the feed if
-you don't use Codex.
+`.agit/state/checkout.json`, where MCP `get_context` reads it. If you
+installed a bridge, it also feeds the note to that agent, unless you turn
+that off (`agit config checkout-feed disable|prompt`, or `--no-feed-context`
+for one checkout). A failed feed only prints a warning. Without a bridge,
+nothing is fed.
+
+### Sharing context with your team
+
+Plain `git fetch`/`git pull` bring teammates' context into
+`refs/notes/remotes/<remote>/agit` and never touch your local
+`refs/notes/agit`, so unpushed context is safe. agit commands read those
+refs right away. `agit fetch`/`agit pull` merge them into your notes, and
+`agit push` merges a teammate's notes automatically when theirs landed
+first. If you set up agit before this release, run `agit init` once to
+migrate (`agit doctor` flags it).
 
 ### Survives amend, rebase, and squash merges
 

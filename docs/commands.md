@@ -21,9 +21,12 @@ Sets up the current repository. It's safe to run more than once. If the
 directory isn't a git repo yet, `agit init` runs `git init` first.
 
 - For every remote, it adds the fetch refspec
-  `+refs/notes/agit:refs/notes/agit`, so plain `git fetch` also brings
-  context notes. Without any remote, it skips this step. `agit fetch` syncs
-  notes either way.
+  `+refs/notes/agit*:refs/notes/remotes/<remote>/agit*`, so plain
+  `git fetch` also brings teammates' context notes, into a remote-tracking
+  notes ref that never overwrites your local `refs/notes/agit`. It migrates
+  the old `+refs/notes/agit:refs/notes/agit` refspec, which did overwrite
+  local notes, in place. Without any remote, it skips this step.
+  `agit fetch` syncs notes either way.
 - It adds `refs/notes/agit` to `notes.rewriteRef`. The key is multi-valued, so
   agit appends to it and never replaces existing values. This makes
   `git commit --amend` and `git rebase` keep notes.
@@ -85,9 +88,18 @@ agit bridge <agent> session set <id>|get|unset|list
 agit bridge claude-code hook                  # entry point of the Claude Code SessionStart hook
 ```
 
+Without a bridge, agit never runs an agent CLI: `agit checkout` restores the
+context but feeds nothing.
+
 - `install` sets `agit.contextCommand` to `agit bridge <agent> provider` and
   `agit.bridge` to `<agent>` in the repo's git config. For `claude-code`, it
   also registers a `SessionStart` hook in `~/.claude/settings.json`.
+- `claude-code hook` prints a compact Markdown summary of the restored
+  context (commit, intent, decisions, risks, next steps, files, folded
+  contexts), redacted and capped at 8,000 characters to stay under Claude
+  Code's 10,000-character hook limit. It prints nothing when no context was
+  restored. `claude-code feed` writes the same summary to
+  `.agit/state/claude-code-feed.md`.
 - `session` subcommands work for `codex`, `cursor`, `gemini`, `opencode`, and
   `pi`. `session list` is supported for `codex` and `pi` only.
 - Feed session choice:
@@ -98,12 +110,13 @@ agit bridge claude-code hook                  # entry point of the Claude Code S
 
 ### `agit doctor`
 
-Prints PASS, WARN, or FAIL for each of these checks:
+Prints PASS, WARN, FAIL, or SKIP for each of these checks:
 
 - git repository
-- notes refspec
+- notes refspec (FAIL while the old `+refs/notes/agit:refs/notes/agit`
+  refspec is configured; `agit init` migrates it)
 - `notes.rewriteRef`
-- bridge configured
+- bridge configured (WARN when none; the next two checks then SKIP)
 - bridge CLI on `PATH`
 - MCP server installed for the active bridge
 - post-commit hook
@@ -147,7 +160,11 @@ Wraps `git commit` and attaches the context as a note.
 
 1. If `agit.contextCommand` (or `AGIT_CONTEXT_COMMAND`) is set, agit runs it.
    The command must print context JSON to stdout. It times out after 60
-   seconds by default. Skip this step with `--no-agent-context`.
+   seconds by default. Skip this step with `--no-agent-context`. If the
+   provider can't run because its CLI isn't installed (a bridge without its
+   agent CLI, or a command the shell can't find), agit warns and uses the
+   context recorded through MCP, provided it passes step 2. Any other
+   provider failure stops the commit.
 2. agit loads `.agit/state/current.json` and refuses to commit when the
    context is:
    - **missing:** override with `--allow-missing-context`.
@@ -216,8 +233,9 @@ line range, newest first.
 - If a path can't be resolved, that path gets an `error` field and the others
   still print. The command exits non-zero in that case.
 
-`agit why` reads local notes only. Run `agit fetch` first to see teammates'
-context.
+`agit why` reads your local notes and, for commits without one, the
+teammates' notes a plain `git fetch` brought into
+`refs/notes/remotes/<remote>/agit`.
 
 ### `agit context log [-n N] [--json] [-- <path>...]`
 
@@ -236,15 +254,17 @@ Then it feeds the restored context to the agent:
 - The feed is on by default. Change it with
   `agit config checkout-feed enable|disable|prompt`. The per-checkout flags
   override the config.
-- The feed goes to the bridge in `agit.bridge`. If that's unset, it goes to
-  Codex.
+- The feed goes to the bridge in `agit.bridge` (or the one inferred from an
+  `agit.contextCommand` a bridge install wrote). Without a bridge there is
+  no feed; `--feed-context` then prints how to install one.
 - A failed feed prints a warning, and the checkout still succeeds.
 - `prompt` asks only when stdin is a terminal.
 
 ### `agit mcp get-context`
 
 Prints `.agit/state/checkout.json`, the same data the MCP `get_context` tool
-returns.
+returns. Every string in it is redacted on the way out, even when
+`agit.redact` is off, because the note may be a teammate's.
 
 ### `agit debug`
 
@@ -257,13 +277,17 @@ contexts, it says so and shows the merged view.
 
 ### `agit push [git push args...]`
 
-Runs `git push` with your arguments, then `git push <remote> refs/notes/agit`.
-The remote is the first non-flag argument, or `origin`.
+Runs `git push` with your arguments, then pushes `refs/notes/agit` to the
+same remote (the first non-flag argument, or `origin`). The notes push is
+never forced: if a teammate pushed notes first, agit merges theirs into
+yours and retries.
 
 ### `agit fetch [git fetch args...]` / `agit pull [git pull args...]`
 
-Runs `git fetch` or `git pull`, then fetches `refs/notes/agit` from the
-remote, if the remote has that ref.
+Runs `git fetch` or `git pull`, then merges the remote's `refs/notes/agit`
+into yours (a fast-forward when possible, otherwise
+`git notes merge -s union`), if the remote has that ref. Local notes are
+never replaced.
 
 ### `agit context carry <base>..<head> --onto <commit> [--dry-run] [--push <remote>]`
 
@@ -320,12 +344,12 @@ All keys are set per repository with `git config`.
 | --- | --- |
 | `agit.contextCommand` | Provider command `agit commit` runs (`sh -c` on Unix, PowerShell on Windows). |
 | `agit.contextTimeoutSec` | Provider timeout in seconds. |
-| `agit.bridge` | Active bridge for the checkout feed. Defaults to `codex`. |
+| `agit.bridge` | Active bridge for the checkout feed. No default: unset means no feed, unless `agit.contextCommand` is a bridge's `agit bridge <agent> provider`. |
 | `agit.checkoutFeed` | `true`, `false`, or `prompt`. |
 | `agit.redact` | `false`, `off`, `0`, or `no` disables redaction of recorded context. |
 | `agit.codexSession`, `agit.cursorSession`, `agit.geminiSession`, `agit.opencodeSession`, `agit.piSession` | Pinned sessions. |
 | `notes.rewriteRef` | Set by `agit init` to include `refs/notes/agit`. |
-| `remote.<name>.fetch` | `agit init` adds `+refs/notes/agit:refs/notes/agit`. |
+| `remote.<name>.fetch` | `agit init` adds `+refs/notes/agit*:refs/notes/remotes/<name>/agit*`. |
 
 ### Environment variables
 
@@ -347,7 +371,9 @@ its environment.
 ### `agit mcp serve`
 
 Runs the MCP server over stdio. It uses JSON-RPC, one message per line, with
-a 16 MB message limit. Agents start it themselves after `agit mcp install`.
+a 16 MB message limit, and speaks MCP 2025-06-18, 2025-03-26 and 2024-11-05
+(it answers with the client's version when it supports it). Agents start it
+themselves after `agit mcp install`.
 For the tool list, see
 [how-it-works.md](how-it-works.md#mcp-tools).
 

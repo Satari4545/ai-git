@@ -43,7 +43,8 @@ The note also holds `contextID`, `attachedBy`, and for combined notes,
 - `current.json`: the active context, already redacted.
 - `consumed.json`: which commit used it.
 - `checkout.json`: the note restored by the last `agit checkout`.
-- `claude-code-feed.md`: the same restored note as text.
+- `claude-code-feed.md`: a compact, redacted Markdown summary of the
+  restored note, the same text the Claude Code hook injects.
 
 `agit init` and the first recording in a repo add `.agit/` to
 `.git/info/exclude`. That rule is local to your clone. agit never edits your
@@ -62,7 +63,8 @@ tracked `.gitignore`.
 
 Redaction runs on every `agentContext` field before it's written to
 `current.json`. The note is built from that file, so the note is redacted too.
-Matches become `[REDACTED]`:
+At commit time, `logicState`'s intent, `mcp.systemPrompt`, `gitStatus`, and
+`diffStat` get the same treatment. Matches become `[REDACTED]`:
 
 | Pattern | Example shape |
 | --- | --- |
@@ -87,14 +89,18 @@ Limits to be aware of:
 
 - **Redaction is pattern-based and best effort.** A secret in an unfamiliar
   format won't be caught.
-- **It covers `agentContext` only.** `logicState` isn't redacted: file names,
-  `git status`, the diffstat, `AGIT_SYSTEM_PROMPT`, and an intent passed
-  through `agit commit --intent`, `AGIT_INTENT`, or the commit message. Don't
-  put secrets in `AGIT_SYSTEM_PROMPT` or in file names.
+- **File names are never rewritten** in `activeFiles` and `mcp.resources`,
+  because they're how `agit why` finds context. Don't put secrets in file
+  names.
 - **You can turn it off** per repository with `agit config redact off`
   (`agit.redact=false`). This isn't recommended.
 - **`agit context summary` always redacts,** whatever `agit.redact` says,
   because PR comments are a new place for the text to appear.
+- **Context handed to an agent is redacted again,** whatever `agit.redact`
+  says: MCP `get_context`, `agit mcp get-context`, the checkout feed, and
+  the Claude Code session summary. The note on `HEAD` may be a teammate's,
+  written with redaction off or by an older agit. The stored note isn't
+  changed.
 
 ## Size limits
 

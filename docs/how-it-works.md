@@ -27,8 +27,8 @@ stages them.
 | --- | --- | --- |
 | `current.json` | `record_context`, `agit mcp record-context`, provider refresh | The active agent context (`agit.agent-context.v0`). It's already redacted and size-capped. |
 | `consumed.json` | `agit commit`, post-commit hook | Records which commit used the active context. It's keyed on a SHA-256 of `current.json`'s bytes, so any new recording is unused again. |
-| `checkout.json` | `agit checkout` | The note restored from `HEAD` (`agit.checkout-context.v0`). MCP `get_context` reads it. |
-| `claude-code-feed.md` | `agit bridge claude-code feed` | The restored context as text for manual paste. |
+| `checkout.json` | `agit checkout` | The note restored from `HEAD` (`agit.checkout-context.v0`). MCP `get_context` returns it, redacted. |
+| `claude-code-feed.md` | the checkout feed with the `claude-code` bridge, `agit bridge claude-code feed` | The compact Markdown summary the Claude Code `SessionStart` hook injects, for manual paste. |
 
 ## The note: `refs/notes/agit`
 
@@ -173,14 +173,29 @@ The workflow needs `contents: write`, `pull-requests: write`, and
 
 ## Sync
 
-`refs/notes/agit` isn't pushed or fetched by default:
+`refs/notes/agit` is your local, writable notes ref. No fetch ever
+overwrites it. Each remote's notes land in a remote-tracking notes ref,
+`refs/notes/remotes/<remote>/agit`, the way branches land in
+`refs/remotes/<remote>/*`:
 
-- `agit push` runs your `git push`, then pushes `refs/notes/agit` to the same
-  remote.
-- `agit fetch` and `agit pull` fetch the notes ref after the normal
-  fetch/pull.
-- `agit init` adds a fetch refspec, so plain `git fetch` also brings notes.
-  Plain `git push` never pushes them.
+- `agit init` adds the fetch refspec
+  `+refs/notes/agit*:refs/notes/remotes/<remote>/agit*`, so plain
+  `git fetch`/`git pull` update the tracking ref only. It is a glob so that
+  `git fetch` doesn't fail on a remote that has no notes yet. `agit init`
+  migrates the old `+refs/notes/agit:refs/notes/agit` refspec, which
+  replaced local notes and dropped unpushed context.
+- Readers (`agit checkout`, `agit why`, `agit context log`, MCP
+  `get_history` and `get_context_for_files`) fall back to the tracking refs
+  for commits with no local note, so a teammate's context is visible right
+  after a plain `git fetch`.
+- `agit fetch` and `agit pull` merge the tracking ref into
+  `refs/notes/agit`: a fast-forward when possible, otherwise
+  `git notes merge -s union`, which concatenates the two notes of a commit
+  annotated on both sides (read as one note, see
+  [carriedFrom](#concatenated-notes-and-carriedfrom)).
+- `agit push` runs your `git push`, then pushes `refs/notes/agit` without
+  forcing. If a teammate pushed notes first, it merges theirs and retries.
+  Plain `git push` never pushes notes.
 
 ## Provider JSON
 
@@ -208,14 +223,18 @@ limits as `record_context`.
 
 ## MCP tools
 
-`agit mcp serve` speaks MCP (protocol `2025-06-18`) over stdio and exposes six
-tools:
+`agit mcp serve` speaks MCP over stdio (protocol `2025-06-18`, `2025-03-26`, or
+`2024-11-05`, whichever the client asks for) and exposes six tools. A failure
+while running a tool is a result with `isError` that the model can read.
+Protocol errors are JSON-RPC errors: -32700 for invalid JSON, -32600 for a
+message that isn't a request object, -32601 for an unknown method, and
+-32602 for an unknown tool or malformed arguments.
 
 | Tool | Arguments | Returns |
 | --- | --- | --- |
 | `record_context` | `intent` (required), `provider`, `message`, `files`, `decisions`, `risks`, `nextSteps`, `planned`, `actual`, `taskID`, `repo`, `branch`, `baseCommit` | Saves `.agit/state/current.json`. List arguments are comma-separated strings. |
 | `get_context_for_files` | `paths` (required, up to 20; `path`, `path:line`, or `path:start-end`), `maxCommits` (default 10, max 50) | The same JSON as `agit why --json` (`agit.why.v0`). The tool description tells agents to call it before modifying files. |
-| `get_context` | none | `.agit/state/checkout.json`, the context restored by the last `agit checkout`. |
+| `get_context` | none | `.agit/state/checkout.json`, the context restored by the last `agit checkout`. Every string is redacted, whatever `agit.redact` says, because the note may be a teammate's. |
 | `get_history` | `n` (default 10, max 50), `branch`, `since` | Context on a branch, newest first: commit, subject, intent, files, decisions, and next steps. |
 | `get_context_status` | none | Whether active context is present, fresh, and consumed, plus Git state. The same data as `agit context status`. |
 | `get_git_state` | none | Repo, branch, `HEAD`, staged, unstaged, and untracked files, and the remote head. |
