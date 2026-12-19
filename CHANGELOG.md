@@ -190,6 +190,9 @@
   and `agit why`.
 - New `docs/` (command reference, internals, privacy), plus
   `CONTRIBUTING.md` and `RELEASING.md`.
+- The README opens with a short demo GIF (record context, `agit commit`,
+  `agit why`). A new `demo` workflow renders it from a VHS tape in
+  `docs/demo/`.
 
 ### Tests
 

@@ -18,6 +18,8 @@ whichever agent touches the code next.
   `get_context_for_files` before they edit, and `agit checkout` hands the
   latest context to your agent.
 
+![Terminal demo: the agent's record_context call, agit commit attaching it to the commit as a Git note and trailer, then agit why showing the intent, decisions, risks and next steps behind auth/session.go](docs/demo/demo.gif)
+
 ## See it work
 
 Two agents worked on one file. Codex added sessions, then Claude Code fixed a
