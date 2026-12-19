@@ -15,7 +15,7 @@ work as usual. Run `agit --help` for the short version of this page.
 
 ## Setup
 
-### `agit init`
+### `agit init [--remote <name>]...`
 
 Sets up the current repository. It's safe to run more than once. If the
 directory isn't a git repo yet, `agit init` runs `git init` first.
@@ -26,7 +26,10 @@ directory isn't a git repo yet, `agit init` runs `git init` first.
   notes ref that never overwrites your local `refs/notes/agit`. It migrates
   the old `+refs/notes/agit:refs/notes/agit` refspec, which did overwrite
   local notes, in place. Without any remote, it skips this step.
-  `agit fetch` syncs notes either way.
+  `agit fetch` syncs notes either way. With `--remote <name>` (repeatable) it
+  configures only the named remotes, for example `upstream` in a fork setup
+  where `origin` is your fork. Running `agit init` again after
+  `git remote add` works too.
 - It adds `refs/notes/agit` to `notes.rewriteRef`. The key is multi-valued, so
   agit appends to it and never replaces existing values. This makes
   `git commit --amend` and `git rebase` keep notes.
@@ -317,7 +320,9 @@ contexts, it says so and shows the merged view.
 ### `agit push [git push args...]`
 
 Runs `git push` with your arguments, then pushes `refs/notes/agit` to the
-same remote (the first non-flag argument, or `origin`). The notes push is
+same remote: the repository argument, else `--repo`, else the remote
+`git push` uses by default (`branch.<name>.pushRemote`, `remote.pushDefault`,
+`branch.<name>.remote`, the only remote, else `origin`). The notes push is
 never forced: if a teammate pushed notes first, agit merges theirs into
 yours and retries.
 
@@ -327,6 +332,18 @@ Runs `git fetch` or `git pull`, then merges the remote's `refs/notes/agit`
 into yours (a fast-forward when possible, otherwise
 `git notes merge -s union`), if the remote has that ref. Local notes are
 never replaced.
+
+The notes come from the remotes git fetched from:
+
+- the remote you name (`agit fetch upstream`, `agit pull upstream main`), or
+  each remote of a `remotes.<group>`, or with `agit fetch --multiple` each
+  name;
+- without one, the remote git uses by default (`branch.<name>.remote`, the
+  only remote, else `origin`);
+- with `--all`, every remote whose fetch refspecs bring agit notes (the one
+  `agit init` configures, or an older one). agit prints each remote it skips
+  and why: no notes refspec (add it with `agit init --remote <name>`), or
+  `remote.<name>.skipFetchAll`.
 
 ### `agit context carry <base>..<head> --onto <commit> [--dry-run] [--push <remote>]`
 

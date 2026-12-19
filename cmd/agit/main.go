@@ -38,7 +38,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "init":
-		if err := agit.Init(); err != nil {
+		if err := agit.Init(args...); err != nil {
 			fmt.Fprintln(os.Stderr, "agit init error:", err)
 			os.Exit(1)
 		}
@@ -168,7 +168,7 @@ func printHelp() {
 Git shows what changed; agit records why, and hands it to the next agent.
 
 Get started:
-  agit init                     Set up this repo for agit and show the quickstart.
+  agit init [--remote <name>]   Set up this repo for agit and show the quickstart.
   agit mcp install <` + strings.Join(agit.MCPInstallTargets(), "|") + `>
                                 Register the agit MCP server with your agent.
   agit hooks install            Let plain git commit attach recorded context.
@@ -195,8 +195,8 @@ Read context:
 Share and merge:
   agit push [git push args...]  Push commits, then push agit notes.
   agit fetch [git fetch args...]
-                                Fetch refs, then fetch agit notes.
-  agit pull [git pull args...]  Pull, then fetch agit notes.
+                                Fetch refs, then agit notes from the same remotes.
+  agit pull [git pull args...]  Pull, then fetch agit notes from the same remotes.
   agit context carry <base>..<head> --onto <commit> [--dry-run] [--push <remote>]
                                 Copy a range's notes onto a squash/rebase merge commit.
   agit context summary <base>..<head> [--markdown|--json]

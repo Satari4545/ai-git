@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -202,4 +203,44 @@ func TestInitConfiguresAllRemotes(t *testing.T) {
 			t.Errorf("remote %q fetch refspec missing notes ref", name)
 		}
 	}
+}
+
+// TestInitRemoteConfiguresOnlyThatRemote: `agit init --remote upstream`
+// adds the notes refspec to an extra remote (a fork's base repository)
+// and leaves the other remotes' refspecs alone.
+func TestInitRemoteConfiguresOnlyThatRemote(t *testing.T) {
+	dir := testutil.InitRepo(t)
+	testutil.RunGit(t, dir, "remote", "add", "origin", "https://example.com/fork.git")
+	testutil.RunGit(t, dir, "remote", "add", "upstream", "https://example.com/base.git")
+
+	out := captureStdout(t, func() {
+		if err := Init("--remote", "upstream"); err != nil {
+			t.Fatalf("Init --remote upstream: %v", err)
+		}
+	})
+	if !strings.Contains(out, "configured 'upstream'") {
+		t.Errorf("output:\n%s", out)
+	}
+	if specs := fetchRefspecsFor(t, dir, "upstream"); !slices.Contains(specs, notesFetchRefspec("upstream")) {
+		t.Errorf("upstream refspecs = %q", specs)
+	}
+	if specs := fetchRefspecsFor(t, dir, "origin"); slices.Contains(specs, notesFetchRefspec("origin")) {
+		t.Errorf("--remote upstream also configured origin: %q", specs)
+	}
+	if !notesRewriteRefConfigured() {
+		t.Error("--remote must still do the rest of agit init")
+	}
+
+	if err := Init("--remote", "nope"); err == nil || !strings.Contains(err.Error(), `no remote named "nope"`) {
+		t.Errorf("Init --remote nope = %v", err)
+	}
+	if err := Init("--bogus"); err == nil || !strings.Contains(err.Error(), "Usage: agit init") {
+		t.Errorf("Init --bogus = %v", err)
+	}
+}
+
+func fetchRefspecsFor(t *testing.T, dir, remote string) []string {
+	t.Helper()
+	out := gitOutputIn(t, dir, "config", "--get-all", "remote."+remote+".fetch")
+	return strings.Fields(out)
 }

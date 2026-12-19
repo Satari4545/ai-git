@@ -206,6 +206,19 @@
 - `agit commit -m <msg> -- <path>` failed: agit appended its trailer (and
   the suggested message) after `--`, where git reads them as pathspecs.
   agit's options now go before `--`.
+- `agit fetch --all` and `agit pull --all` synced notes from `origin` only.
+  They now sync every remote whose fetch refspecs bring agit notes and print
+  each remote they skip (no notes refspec, or `remote.<name>.skipFetchAll`).
+  `agit fetch --multiple` and remote groups sync each of their remotes.
+  Without a remote argument, `agit fetch`/`agit pull` use the remote git
+  fetched from (`branch.<name>.remote`, the only remote, else `origin`) and
+  `agit push` the one git pushed to (`branch.<name>.pushRemote`,
+  `remote.pushDefault`, then the same), instead of always `origin`.
+  `agit push --repo=<remote>` is honored, and value-taking flags such as
+  `-j 4` or `-o <option>` are no longer mistaken for the remote name.
+- New `agit init --remote <name>` adds the notes refspec to the named
+  remotes only, for fork setups where `upstream` is added after
+  `agit init`.
 
 ### Docs and help
 

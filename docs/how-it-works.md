@@ -197,13 +197,15 @@ overwrites it. Each remote's notes land in a remote-tracking notes ref,
   `get_history` and `get_context_for_files`) fall back to the tracking refs
   for commits with no local note, so a teammate's context is visible right
   after a plain `git fetch`.
-- `agit fetch` and `agit pull` merge the tracking ref into
-  `refs/notes/agit`: a fast-forward when possible, otherwise
+- `agit fetch` and `agit pull` merge the remote's notes into
+  `refs/notes/agit`, from the same remotes git fetched from (with `--all`,
+  every remote that has the notes refspec): a fast-forward when possible,
+  otherwise
   `git notes merge -s union`, which concatenates the two notes of a commit
   annotated on both sides (read as one note, see
   [carriedFrom](#concatenated-notes-and-carriedfrom)).
-- `agit push` runs your `git push`, then pushes `refs/notes/agit` without
-  forcing. If a teammate pushed notes first, it merges theirs and retries.
+- `agit push` runs your `git push`, then pushes `refs/notes/agit` to the
+  same remote without forcing. If a teammate pushed notes first, it merges theirs and retries.
   Plain `git push` never pushes notes.
 
 ## Provider JSON
