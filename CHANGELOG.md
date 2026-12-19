@@ -11,6 +11,13 @@
   stable `agit.why.v0` schema.
 - MCP tool `get_context_for_files` returns the same JSON for a list of paths
   so agents can check recorded rationale before modifying code.
+- New `agit context export [<base>..<head>|<commit>] [--output <file>]`
+  writes context as [Agent Trace](https://agent-trace.dev/) v0.1.0 records
+  (JSONL, one per commit with a note), validated against the published
+  schema. Line ranges come from the commit's diff hunks. Files named in an
+  agent's `activeFiles` are attributed `mixed`, all others `unknown`; agit
+  never claims `ai` or `human`. Text is redacted whatever `agit.redact`
+  says, and no diff content is exported.
 
 ### Context survives rebases and squash merges
 

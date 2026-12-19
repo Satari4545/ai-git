@@ -95,7 +95,9 @@ Limits to be aware of:
 - **You can turn it off** per repository with `agit config redact off`
   (`agit.redact=false`). This isn't recommended.
 - **`agit context summary` always redacts,** whatever `agit.redact` says,
-  because PR comments are a new place for the text to appear.
+  because PR comments are a new place for the text to appear. So does
+  `agit context export`, which exports only the provider, context ID, and
+  intent, plus file paths and line numbers from Git, never diff content.
 - **Context handed to an agent is redacted again,** whatever `agit.redact`
   says: MCP `get_context`, `agit mcp get-context`, the checkout feed, and
   the Claude Code session summary. The note on `HEAD` may be a teammate's,

@@ -7,7 +7,7 @@ work as usual. Run `agit --help` for the short version of this page.
 - [Setup](#setup): `init`, `mcp install`, `hooks`, `bridge`, `doctor`
 - [Recording and committing](#recording-and-committing): `mcp record-context`, `commit`, `context status`, `hook post-commit`
 - [Reading context](#reading-context): `why`, `context log`, `checkout`, `mcp get-context`, `debug`
-- [Sharing and merging](#sharing-and-merging): `push`, `fetch`, `pull`, `context carry`, `context summary`
+- [Sharing and merging](#sharing-and-merging): `push`, `fetch`, `pull`, `context carry`, `context summary`, `context export`
 - [Configuration](#configuration): `config`, git config keys, environment variables
 - [MCP server](#mcp-server): `mcp serve`
 
@@ -322,6 +322,64 @@ It counts commits without context and commits with a trailer but no note.
 Every string is redacted, even when `agit.redact` is off, and capped in size.
 The Markdown output starts with `<!-- agit-context -->` and stays under GitHub
 comment limits. `--json` uses the schema `agit.pr-context-summary.v0`.
+
+### `agit context export [<base>..<head>|<commit>] [--format agent-trace] [--output <file>]`
+
+Exports context as [Agent Trace](https://agent-trace.dev/) records, so any
+tool that reads that vendor-neutral format can read agit's notes. agit
+implements Agent Trace v0.1.0 (RFC) and validates against its published
+schema, <https://agent-trace.dev/schemas/v1/trace-record.json>.
+
+- **Range.** `<base>..<head>` exports the commits in the range (at most 500).
+  A single revision exports that one commit, not its history. With no
+  argument, agit exports the commits on `HEAD` that its upstream doesn't have
+  (`@{upstream}..HEAD`), or `HEAD` alone when the branch has no upstream.
+- **Output.** One JSON record per line (JSONL) on stdout, or in the file given
+  to `--output` (`-o`). A count of records and skipped commits goes to stderr.
+  An empty range prints nothing. `agent-trace` is the only format.
+- **Records.** agit writes one record for each non-merge commit that has an
+  AGIT note, including notes that fold several contexts (`carriedFrom`).
+  Commits without a note are skipped. Merge commits are skipped too, because
+  their own lines can't be told apart from the lines they merge in.
+
+Fields:
+
+| Agent Trace field | Comes from |
+| --- | --- |
+| `version` | `"0.1"`. The schema requires major.minor; the spec's examples write `0.1.0`. |
+| `id` | A UUIDv5 of the commit and its note. Exporting the same note twice gives the same ID. |
+| `timestamp` | The commit's committer date, in UTC. |
+| `vcs` | `{"type": "git", "revision": <commit SHA>}` |
+| `tool` | `{"name": "agit", "version": <agit version>}`: the tool that generated the record. |
+| `files[].path` | Each file the commit added or changed, relative to the repository root. |
+| `files[].conversations[].ranges` | The commit's diff hunks: the added or changed lines, 1-indexed and inclusive, numbered as in that commit. |
+| `files[].conversations[].contributor.type` | `mixed` or `unknown`. See the attribution rule below. |
+| `metadata["com.github.satari4545.ai-git"]` | `contextID`, `provider`, and the redacted `intent`, plus `contexts` (commit, context ID, provider, intent) for each folded context. |
+
+Not set: `model_id` (agit doesn't record the model), conversation `url` and
+`related` (agit has no conversation URL), and `content_hash` (optional in the
+spec, and agit doesn't read file content). Deleted files, binary files,
+submodules, and pure renames have no lines at the commit and aren't listed. A
+renamed file with edits lists only its changed lines, under the new path.
+
+**Attribution rule.** agit knows that an agent recorded context for a commit.
+It doesn't know who typed each line. So it never claims `ai` or `human`:
+
+- `mixed`: the file is named in the `activeFiles` of context an agent
+  recorded for the commit (an exact path, a directory, or a glob pattern),
+  from the note or any context it folds. agit can show an agent worked on the
+  file, not that it wrote every changed line.
+- `unknown`: every other changed file. This includes files in context
+  recorded with the CLI's default provider `manual-cli` (a person may have
+  written it), files only in `logicState` (that's what `git status` showed,
+  not an agent's claim), and notes without `agentContext`.
+
+**Privacy.** Every text field from the note goes through secret redaction,
+whatever `agit.redact` says, and the same size caps as the note (provider and
+context ID 200 characters, intent 500). Decisions, risks, next steps, and
+deltas aren't exported. No diff content is exported: agit keeps only the
+line numbers from the diff's hunk headers. File paths come from Git and
+aren't rewritten.
 
 ---
 
