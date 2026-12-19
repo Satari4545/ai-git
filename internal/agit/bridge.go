@@ -217,6 +217,8 @@ func feedPromptContext(ctx *RestoredCheckoutContext) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Redacted on the way to the agent: the note may be a teammate's.
+	raw = redactJSONStrings(raw)
 
 	return "The user just checked out a branch. Read this ai-git restored checkout context and use it as working context for future coding help. Do not summarize it back unless asked.\n\n" + string(raw), nil
 }

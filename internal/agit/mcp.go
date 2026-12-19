@@ -433,7 +433,8 @@ func (s *mcpSession) handleGetContext(id any) {
 		return
 	}
 
-	s.writeTextResult(id, string(raw))
+	// Redacted on the way out: the note may be a teammate's (privacy.go).
+	s.writeTextResult(id, string(redactJSONStrings(raw)))
 }
 
 func (s *mcpSession) handleGetHistory(id any, arguments map[string]any) {

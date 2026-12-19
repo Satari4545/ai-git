@@ -263,6 +263,7 @@ func PrintCheckoutContext() error {
 		return nil
 	}
 
-	fmt.Println(string(raw))
+	// The same redacted view MCP get_context returns.
+	fmt.Println(string(redactJSONStrings(raw)))
 	return nil
 }

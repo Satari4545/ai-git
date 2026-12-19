@@ -1,8 +1,12 @@
 package agit
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
+	"io"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -259,4 +263,90 @@ func sanitizeLogicDelta(delta *state.LogicDelta) {
 	delta.AgentThinking.IntentSummary = truncateLine(delta.AgentThinking.IntentSummary, maxIntentRunes)
 	delta.CodeReality.GitStatus = truncateLine(delta.CodeReality.GitStatus, maxGitStatusRunes)
 	delta.CodeReality.DiffStat = truncateLine(delta.CodeReality.DiffStat, maxDiffStatRunes)
+}
+
+// Read-path redaction. The settings above govern what this clone writes.
+// Context handed to an agent (MCP get_context, agit mcp get-context, the
+// checkout feed and the Claude Code session summary) is redacted again on
+// the way out, whatever agit.redact says: the note on HEAD may be a
+// teammate's, written with redaction off or by an older agit that did not
+// redact logicState, and the agent may pass it on to its model provider.
+// The stored note and checkout.json stay as they are, so
+// `git notes --ref=agit show` still shows the original.
+
+// redactJSONStrings returns raw with RedactString applied to every string
+// value, indented with two spaces. Object keys, key order and numbers are
+// kept as written, so the result is the same JSON document minus secrets.
+// Input that is not one valid JSON value is redacted as plain text, so it
+// is never returned unredacted.
+func redactJSONStrings(raw []byte) []byte {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var compact bytes.Buffer
+	if err := writeRedactedJSONValue(dec, &compact); err != nil {
+		return []byte(RedactString(string(raw)))
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return []byte(RedactString(string(raw)))
+	}
+	var pretty bytes.Buffer
+	if err := json.Indent(&pretty, compact.Bytes(), "", "  "); err != nil {
+		return compact.Bytes()
+	}
+	return pretty.Bytes()
+}
+
+func writeRedactedJSONValue(dec *json.Decoder, out *bytes.Buffer) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	switch v := tok.(type) {
+	case json.Delim:
+		closing := map[json.Delim]json.Delim{'{': '}', '[': ']'}[v]
+		if closing == 0 {
+			return fmt.Errorf("unexpected %q", v)
+		}
+		out.WriteByte(byte(v))
+		for i := 0; dec.More(); i++ {
+			if i > 0 {
+				out.WriteByte(',')
+			}
+			if v == '{' {
+				key, err := dec.Token()
+				if err != nil {
+					return err
+				}
+				keyText, _ := key.(string)
+				writeJSONString(out, keyText)
+				out.WriteByte(':')
+			}
+			if err := writeRedactedJSONValue(dec, out); err != nil {
+				return err
+			}
+		}
+		if _, err := dec.Token(); err != nil {
+			return err
+		}
+		out.WriteByte(byte(closing))
+	case string:
+		writeJSONString(out, RedactString(v))
+	case json.Number:
+		out.WriteString(v.String())
+	case bool:
+		out.WriteString(strconv.FormatBool(v))
+	case nil:
+		out.WriteString("null")
+	}
+	return nil
+}
+
+// writeJSONString writes s as a JSON string without HTML escaping, so
+// agents read <, > and & as written.
+func writeJSONString(out *bytes.Buffer, s string) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s)
+	out.Write(bytes.TrimSuffix(buf.Bytes(), []byte("\n")))
 }
