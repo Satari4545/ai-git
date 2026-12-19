@@ -223,8 +223,14 @@ func TestClaudeCodeFeedWritesContextFile(t *testing.T) {
 	if !strings.Contains(string(raw), "work on feature branch") {
 		t.Errorf("feed file missing intent:\n%s", raw)
 	}
-	if !strings.Contains(string(raw), head) {
-		t.Errorf("feed file missing commit %s:\n%s", head, raw)
+	// The feed file is the same compact summary the hook injects: short
+	// SHA and subject, never the raw note.
+	branch := strings.TrimSpace(testutil.RunGit(t, dir, "branch", "--show-current"))
+	if !strings.Contains(string(raw), "Commit "+shortSHA(head)+" on branch "+branch+": feature work") {
+		t.Errorf("feed file missing commit line for %s:\n%s", shortSHA(head), raw)
+	}
+	if strings.Contains(string(raw), "logicState") || strings.Contains(string(raw), "{") {
+		t.Errorf("feed file must not dump the raw note:\n%s", raw)
 	}
 }
 

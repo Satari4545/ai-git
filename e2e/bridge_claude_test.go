@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/Satari4545/ai-git/internal/testutil"
 )
@@ -145,7 +146,7 @@ func TestClaudeCodeBridge(t *testing.T) {
 
 // TestClaudeCodeHookFitsLargeContext: the SessionStart hook output must
 // fit Claude Code's 10,000-character cap even for a context at agit's own
-// size limits, or Claude sees a cut-off note.
+// size limits; past the cap Claude sees only a file path and a preview.
 func TestClaudeCodeHookFitsLargeContext(t *testing.T) {
 	t.Parallel()
 
@@ -180,9 +181,18 @@ func TestClaudeCodeHookFitsLargeContext(t *testing.T) {
 		t.Fatalf("hook failed:\n%s", r)
 	}
 	context := checkSessionStartOutput(t, r.stdout)
-	if n := len([]rune(context)); n > claudeHookOutputCap {
-		// The hook prints the whole restored note (logicState included)
-		// as indented JSON.
-		t.Skipf("open bug: SessionStart hook prints %d characters for a max-size context; Claude Code caps hook context at %d", n, claudeHookOutputCap)
+	// Claude Code is a JavaScript host: count UTF-16 code units.
+	if n := len(utf16.Encode([]rune(context))); n > claudeHookOutputCap {
+		t.Fatalf("SessionStart hook prints %d characters for a max-size context; Claude Code caps hook context at %d", n, claudeHookOutputCap)
+	}
+	// A compact summary, not the raw note: the intent and decisions come
+	// first, logicState and the deltas never appear, and it says where the
+	// full context is.
+	mustContain(t, "large SessionStart context", context,
+		"ai-git restored checkout context", "Intent: iiii", "## Decisions", "MCP get_context")
+	for _, raw := range []string{"logicState", "diffStat", strings.Repeat("p", 100), strings.Repeat("a", 100)} {
+		if strings.Contains(context, raw) {
+			t.Errorf("SessionStart context must not include %.20q (raw note content)", raw)
+		}
 	}
 }
