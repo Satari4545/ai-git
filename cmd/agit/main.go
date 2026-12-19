@@ -70,8 +70,18 @@ func main() {
 				fmt.Fprintln(os.Stderr, "agit context log error:", err)
 				os.Exit(1)
 			}
+		} else if len(args) > 0 && args[0] == "carry" {
+			if err := agit.ContextCarry(args[1:]); err != nil {
+				fmt.Fprintln(os.Stderr, "agit context carry error:", err)
+				os.Exit(1)
+			}
+		} else if len(args) > 0 && args[0] == "summary" {
+			if err := agit.ContextSummary(args[1:]); err != nil {
+				fmt.Fprintln(os.Stderr, "agit context summary error:", err)
+				os.Exit(1)
+			}
 		} else {
-			fmt.Println("usage: agit context status|log [-n N] [--json] [-- <path>...]")
+			fmt.Println("usage: agit context status|log|carry|summary (see agit --help)")
 		}
 	case "why":
 		if err := agit.Why(args); err != nil {
@@ -145,6 +155,8 @@ Usage:
   agit context status
   agit context log [-n N] [--json] [-- <path>...]
   agit why <path>[:<line>|:<start>-<end>]... [-n N] [--json]
+  agit context carry <base>..<head> --onto <commit> [--dry-run] [--push <remote>]
+  agit context summary <base>..<head> [--markdown|--json]
   agit bridge list
   agit bridge <agent> install
   agit bridge <agent> session set <id>|get|unset|list
@@ -168,6 +180,8 @@ Commands:
   context status      Show active agent context and Git state.
   context log         Show AGIT context notes attached to recent commits.
   why                 Show the recorded decisions and risks behind a file or line range.
+  context carry       Copy context notes from a range onto a squash/rebase merge commit.
+  context summary     Summarize a range's context (e.g. a PR) as Markdown or JSON.
   bridge              Configure provider bridges for coding agents.
   config              Configure AGIT behavior for this repo.
   push                Push Git commits, then push AGIT Git notes.

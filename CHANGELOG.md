@@ -12,6 +12,29 @@
 - MCP tool `get_context_for_files` returns the same JSON for a list of paths
   so agents can check recorded rationale before modifying code.
 
+### Context survives rebases and squash merges
+
+- `agit init` adds `refs/notes/agit` to `notes.rewriteRef` (additive and
+  idempotent), so `git commit --amend` and `git rebase` keep context notes.
+  `agit doctor` warns when it is missing.
+- Every note reader (checkout restore, `agit context log`, `agit debug`, MCP
+  `get_history`) now accepts notes holding several concatenated JSON objects,
+  which is what a squash/fixup rebase or a union notes merge produces. The
+  newest context stays primary under the existing keys, and all folded
+  contexts are listed in a new additive `carriedFrom` field. Single-object
+  notes read exactly as before.
+- New `agit context carry <base>..<head> --onto <commit> [--dry-run]
+  [--push <remote>]` copies a range's notes onto a squash or rebase merge
+  commit as one combined note. It is idempotent and merges with an existing
+  note. It reports commits whose `Agit-Context-ID` trailer has no note, and
+  `--push` syncs and pushes the notes, retrying on concurrent updates.
+- New `agit context summary <base>..<head> [--markdown|--json]` renders a
+  redacted, size-capped PR context summary. The Markdown starts with
+  `<!-- agit-context -->` so a bot can update one comment in place.
+- New composite GitHub Action (`.github/actions/agit-context`) and an example
+  workflow (`examples/github-actions/agit-context.yml`). The action comments
+  the PR summary and carries notes onto squash/rebase merge commits.
+
 ## v0.2.0 (2026-10-02)
 
 First release with the full bridge lineup and handoff UX.

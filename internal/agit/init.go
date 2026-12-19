@@ -3,6 +3,7 @@ package agit
 import (
 	"fmt"
 	"os/exec"
+	"path"
 	"strings"
 
 	gitwrap "github.com/Satari4545/ai-git/internal/git"
@@ -21,6 +22,10 @@ func Init() error {
 	}
 
 	if err := ensureNotesFetchRefspec(); err != nil {
+		return err
+	}
+
+	if err := ensureNotesRewriteRef(); err != nil {
 		return err
 	}
 
@@ -64,6 +69,37 @@ func ensureRemoteNotesRefspec(name string) error {
 	}
 	fmt.Printf("agit: configured '%s' to fetch agit notes on plain git fetch\n", name)
 	return nil
+}
+
+// Without notes.rewriteRef covering the agit ref, `git commit --amend` and
+// `git rebase` give commits new SHAs and silently leave their context notes
+// behind on the old ones. The key is multi-valued: add, never replace.
+func ensureNotesRewriteRef() error {
+	if notesRewriteRefConfigured() {
+		fmt.Println("agit: notes.rewriteRef already covers agit notes")
+		return nil
+	}
+	if err := gitwrap.Run("config", "--add", "notes.rewriteRef", NotesRef); err != nil {
+		return err
+	}
+	fmt.Println("agit: configured notes.rewriteRef so amend/rebase keep agit notes")
+	return nil
+}
+
+// notesRewriteRefConfigured reports whether any notes.rewriteRef value
+// (exact ref or glob such as refs/notes/*) covers the agit notes ref.
+func notesRewriteRefConfigured() bool {
+	existing, _ := gitwrap.OutputQuiet("config", "--get-all", "notes.rewriteRef")
+	for _, line := range strings.Split(existing, "\n") {
+		pattern := strings.TrimSpace(line)
+		if pattern == "" {
+			continue
+		}
+		if ok, err := path.Match(pattern, NotesRef); pattern == NotesRef || (err == nil && ok) {
+			return true
+		}
+	}
+	return false
 }
 
 func printQuickstart() {

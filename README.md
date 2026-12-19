@@ -47,7 +47,7 @@ Homebrew support should be added after the first tagged release, once release as
 
 ## Usage
 
-Set up a repo (wires the notes refspec and prints the handoff loop):
+Set up a repo (wires the notes refspec, keeps notes through amend/rebase via `notes.rewriteRef`, and prints the handoff loop):
 
 ```sh
 agit init
@@ -328,6 +328,68 @@ Pull commits, then fetch ai-git notes:
 ```sh
 agit pull
 ```
+
+## Keeping context through rebases and squash merges
+
+Context notes are keyed by commit SHA, so anything that rewrites commits can
+strand them. ai-git covers the three common cases:
+
+**Amend and rebase.** `agit init` adds `refs/notes/agit` to `notes.rewriteRef`
+(it appends to existing values and is idempotent), so `git commit --amend` and
+`git rebase` copy each note to the rewritten commit. `agit doctor` warns when
+it is missing. When an interactive rebase squashes or fixes up commits, git
+concatenates their notes. Every agit reader (`agit checkout`, `agit context
+log`, `agit debug`, MCP `get_history`) parses that as one logical note. The
+newest context stays primary under the original keys, and every folded
+context is listed in an additive `carriedFrom` field.
+
+**Squash merge and rebase merge on GitHub.** These create new commits on the
+server, and notes never follow them. Carry the PR's context onto the merge
+commit:
+
+```sh
+agit fetch
+agit context carry origin/main..my-feature --onto <squash-commit> --dry-run
+agit context carry origin/main..my-feature --onto <squash-commit> --push origin
+```
+
+`carry` writes one combined note on the target. Its top-level keys come from
+the newest source note, so older agit versions still read it. `contextID` is
+recomputed for the combined payload, and `carriedFrom` lists
+`{commit, subject, contextID, agentContext}` for every source commit. Carrying
+is idempotent. An existing note on the target is merged in, not dropped. If
+the range is already in the target's history (for example a plain merge
+commit), carry does nothing. It also reports commits whose message names an
+`Agit-Context-ID` but whose note is missing, which usually means the author
+never ran `agit push`. With `--push`, carry fetches the remote notes and
+merges them in without discarding local ones, then pushes. If a concurrent
+merge pushes first, carry retries.
+
+A rebase merge is carried onto its last rebased commit, not mapped commit by
+commit.
+
+**PR summaries.** `agit context summary <base>..<head>` renders the context of
+a range for a PR comment (`--markdown`, the default) or automation (`--json`).
+It lists intents, decisions, risks, the latest next steps, and a per-commit
+table, and it counts commits without context or with unpushed notes. All text
+is redacted for common secret patterns and size-capped. The Markdown starts
+with the hidden marker `<!-- agit-context -->`, so a bot can update one
+comment in place.
+
+**GitHub Actions.** Copy
+[`examples/github-actions/agit-context.yml`](examples/github-actions/agit-context.yml)
+to `.github/workflows/` in your repo. It uses the composite action in
+`.github/actions/agit-context`, which installs agit from npm (the version can
+be pinned with `agit-version`). The action:
+
+- posts and updates one context summary comment on `opened`/`synchronize`/`reopened`;
+- after a squash or rebase merge, carries the PR's notes onto the merge commit
+  and pushes `refs/notes/agit`, retrying on concurrent merges.
+
+It needs `contents: write` and `pull-requests: write`, plus
+`actions/checkout` with `fetch-depth: 0`. Fork PRs get a read-only token, and
+their notes live in the fork. For a fork PR the action writes the summary to
+the job summary only: it posts no comment and carries nothing.
 
 ## MCP Setup
 

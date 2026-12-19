@@ -2,6 +2,7 @@ package agit
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -102,6 +103,83 @@ func TestInitWithoutOriginSkipsRefspec(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(dir, ".agit")); !os.IsNotExist(err) {
 		t.Errorf(".agit dir should not be created eagerly by init")
+	}
+}
+
+func rewriteRefs(t *testing.T, dir string) []string {
+	t.Helper()
+	cmd := exec.Command("git", "config", "--get-all", "notes.rewriteRef")
+	cmd.Dir = dir
+	out, _ := cmd.Output() // exit 1 when unset
+	return strings.Fields(string(out))
+}
+
+func TestInitSetsNotesRewriteRefIdempotently(t *testing.T) {
+	dir := testutil.InitRepo(t)
+	testutil.RunGit(t, dir, "config", "notes.rewriteRef", "refs/notes/commits")
+
+	for i := 0; i < 2; i++ {
+		if err := Init(); err != nil {
+			t.Fatalf("Init() run %d = %v", i+1, err)
+		}
+	}
+
+	got := rewriteRefs(t, dir)
+	if strings.Join(got, ",") != "refs/notes/commits,"+NotesRef {
+		t.Errorf("notes.rewriteRef = %v, want existing value kept and %s added once", got, NotesRef)
+	}
+	if status, _ := checkDoctorNotesRewriteRef(); status != doctorPass {
+		t.Errorf("doctor rewriteRef check after init = %s, want PASS", status)
+	}
+}
+
+func TestInitRespectsRewriteRefGlob(t *testing.T) {
+	dir := testutil.InitRepo(t)
+	testutil.RunGit(t, dir, "config", "notes.rewriteRef", "refs/notes/*")
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() = %v", err)
+	}
+	if got := rewriteRefs(t, dir); strings.Join(got, ",") != "refs/notes/*" {
+		t.Errorf("notes.rewriteRef = %v, want the covering glob left alone", got)
+	}
+}
+
+func TestDoctorWarnsWithoutNotesRewriteRef(t *testing.T) {
+	testutil.InitRepo(t)
+	status, detail := checkDoctorNotesRewriteRef()
+	if status != doctorWarn || !strings.Contains(detail, "agit init") {
+		t.Errorf("checkDoctorNotesRewriteRef() = %s %q, want WARN pointing at agit init", status, detail)
+	}
+}
+
+// Real `git commit --amend`: before init the note stays on the old SHA;
+// after init it follows the commit.
+func TestAmendKeepsNoteAfterInit(t *testing.T) {
+	dir := testutil.InitRepo(t)
+	const note = `{"contextID":"ctx_sha256:amend"}`
+
+	before := testutil.CommitFile(t, dir, "a.go", "package x", "before init")
+	addAgitNote(t, dir, before, note)
+	testutil.RunGit(t, dir, "commit", "-q", "--amend", "-m", "amended without init")
+	if _, ok, _ := readAgitNote("HEAD"); ok {
+		t.Fatal("precondition: without notes.rewriteRef git should not copy the note")
+	}
+
+	if err := Init(); err != nil {
+		t.Fatalf("Init() = %v", err)
+	}
+	head := testutil.CommitFile(t, dir, "b.go", "package x // b", "after init")
+	addAgitNote(t, dir, head, note)
+	testutil.RunGit(t, dir, "commit", "-q", "--amend", "-m", "amended after init")
+
+	amended := strings.TrimSpace(testutil.RunGit(t, dir, "rev-parse", "HEAD"))
+	if amended == head {
+		t.Fatal("amend did not create a new commit")
+	}
+	raw, ok, err := readAgitNote(amended)
+	if err != nil || !ok || !strings.Contains(string(raw), "ctx_sha256:amend") {
+		t.Errorf("note did not follow the amended commit: %s %v %v", raw, ok, err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package agit
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -139,7 +140,25 @@ func DebugHEAD() error {
 
 	fmt.Println("AGIT DEBUG")
 	fmt.Println("Commit:", head)
-	fmt.Println(note)
+
+	merged, count, err := parseAgitNoteCount([]byte(note))
+	switch {
+	case err != nil:
+		fmt.Println("Warning: note is not valid AGIT JSON:", err)
+		fmt.Println(note)
+	case count > 1:
+		// Rebase squash/fixup (or a union notes merge) concatenated several
+		// notes; show the merged view every agit reader uses.
+		fmt.Printf("Note holds %d concatenated contexts; merged view:\n", count)
+		var pretty bytes.Buffer
+		if json.Indent(&pretty, merged, "", "  ") == nil {
+			fmt.Println(pretty.String())
+		} else {
+			fmt.Println(string(merged))
+		}
+	default:
+		fmt.Println(note)
+	}
 	return nil
 }
 
