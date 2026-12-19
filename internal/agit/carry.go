@@ -6,13 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math/rand"
 	"os"
 	"os/exec"
 	"regexp"
 	"strconv"
 	"strings"
-	"time"
 
 	gitwrap "github.com/Satari4545/ai-git/internal/git"
 )
@@ -22,24 +20,8 @@ import (
 // notes never follow them, so without this the context is missing on main,
 // exactly where a teammate's agent looks for it.
 
-const (
-	// A PR range far beyond this almost always means a wrong base.
-	maxRangeCommits = 500
-
-	carryPushAttempts = 5
-
-	// Scratch ref for the remote notes during `--push`; deleted afterwards.
-	notesIncomingRef = "refs/notes/agit-carry-incoming"
-)
-
-// carryPushBackoff waits between push attempts; tests replace it.
-var carryPushBackoff = func(attempt int) {
-	time.Sleep(time.Duration(attempt)*time.Second + time.Duration(rand.Intn(1000))*time.Millisecond)
-}
-
-// carryBeforePush runs right before each notes push; tests use it to
-// simulate a concurrent merge pushing notes first.
-var carryBeforePush = func() {}
+// A PR range far beyond this almost always means a wrong base.
+const maxRangeCommits = 500
 
 // GitHub's default squash message concatenates the PR's commit messages, so
 // a squash commit can carry several of these trailers.
@@ -200,6 +182,7 @@ func listRangeCommits(r commitRange) ([]rangeCommit, error) {
 	}
 
 	var commits []rangeCommit
+	notes := new(agitNotesReader)
 	for _, rec := range strings.Split(out, "\x1e") {
 		rec = strings.TrimLeft(rec, "\r\n")
 		if rec == "" {
@@ -216,7 +199,7 @@ func listRangeCommits(r commitRange) ([]rangeCommit, error) {
 			Subject:    f[3],
 			TrailerIDs: contextIDTrailers(f[4]),
 		}
-		c.Note, c.HasNote, c.NoteErr = readAgitNote(c.Commit)
+		c.Note, c.HasNote, c.NoteErr = notes.read(c.Commit)
 		commits = append(commits, c)
 	}
 	return commits, nil
@@ -400,76 +383,7 @@ func carryAndPush(opts carryOptions) error {
 	if !hasRemote(remote) {
 		return fmt.Errorf("no remote named %q", remote)
 	}
-
-	pending := false
-	for attempt := 1; ; attempt++ {
-		if err := syncNotesFromRemote(remote); err != nil {
-			return err
-		}
-		wrote, err := carryNotes(opts)
-		if err != nil {
-			return err
-		}
-		pending = pending || wrote
-		if !pending {
-			return nil
-		}
-
-		carryBeforePush()
-		out, err := gitOutputCombined("push", remote, NotesRef+":"+NotesRef)
-		if err == nil {
-			fmt.Printf("agit: pushed agit notes to %s\n", remote)
-			return nil
-		}
-		if attempt >= carryPushAttempts {
-			return fmt.Errorf("pushing %s to %s failed after %d attempts: %v\n%s", NotesRef, remote, attempt, err, out)
-		}
-		fmt.Printf("agit: notes push to %s rejected (concurrent update?); retrying (%d/%d)\n", remote, attempt, carryPushAttempts)
-		carryPushBackoff(attempt)
-	}
-}
-
-// syncNotesFromRemote brings the remote's agit notes into the local notes
-// ref without discarding local ones: fast-forward when possible, otherwise
-// a union notes merge (same-commit conflicts concatenate, which every agit
-// reader parses). --refmap= stops a configured `+refs/notes/agit` fetch
-// refspec from force-overwriting local notes as a side effect.
-func syncNotesFromRemote(remote string) error {
-	out, err := gitwrap.OutputQuiet("ls-remote", remote, NotesRef)
-	if err != nil {
-		return fmt.Errorf("cannot read notes from remote %q: %w", remote, err)
-	}
-	if strings.TrimSpace(out) == "" {
-		return nil
-	}
-
-	if out, err := gitOutputCombined("fetch", "-q", "--no-tags", "--refmap=", remote, "+"+NotesRef+":"+notesIncomingRef); err != nil {
-		return fmt.Errorf("fetching %s from %s failed: %v\n%s", NotesRef, remote, err, out)
-	}
-	defer func() { _, _ = gitwrap.OutputQuiet("update-ref", "-d", notesIncomingRef) }()
-
-	incoming, err := gitwrap.OutputQuiet("rev-parse", "--verify", "--quiet", notesIncomingRef)
-	if err != nil {
-		return err
-	}
-	local, err := gitwrap.OutputQuiet("rev-parse", "--verify", "--quiet", NotesRef)
-	switch {
-	case err != nil || local == "":
-		_, err = gitwrap.OutputQuiet("update-ref", NotesRef, incoming)
-		return err
-	case local == incoming:
-		return nil
-	case isAncestor(incoming, local):
-		return nil
-	case isAncestor(local, incoming):
-		_, err = gitwrap.OutputQuiet("update-ref", NotesRef, incoming, local)
-		return err
-	default:
-		if out, err := gitOutputCombined("notes", "--ref=agit", "merge", "-q", "-s", "union", notesIncomingRef); err != nil {
-			return fmt.Errorf("merging remote agit notes failed: %v\n%s", err, out)
-		}
-		return nil
-	}
+	return pushNotesWithRetry(remote, true, func() (bool, error) { return carryNotes(opts) })
 }
 
 func isAncestor(ancestor, descendant string) bool {

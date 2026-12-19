@@ -105,6 +105,10 @@ runs:
         if [ "$MODE" = "carry" ]; then
           git fetch --quiet --no-tags "$REMOTE" "$MERGE_SHA" || true
         fi
+        # A forced fetch straight into refs/notes/agit is safe only here: the
+        # CI checkout is fresh and holds no unpushed notes. Developer clones
+        # fetch into refs/notes/remotes/<remote>/agit and merge (agit init).
+        # `agit context carry --push` re-syncs and union-merges before pushing.
         if git ls-remote --exit-code "$REMOTE" refs/notes/agit > /dev/null 2>&1; then
           git fetch --quiet --no-tags --refmap= "$REMOTE" "+refs/notes/agit:refs/notes/agit"
         else

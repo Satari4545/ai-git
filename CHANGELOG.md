@@ -62,6 +62,23 @@
 
 ### Fixes
 
+- Notes sync no longer loses context. `agit init` used to configure
+  `+refs/notes/agit:refs/notes/agit`, so a plain `git fetch`/`git pull`
+  replaced local notes with the remote's and silently dropped unpushed
+  context. It now configures `+refs/notes/agit*:refs/notes/remotes/<remote>/agit*`
+  (a glob, so plain `git fetch` also stops failing with "couldn't find remote
+  ref" before the first notes push) and migrates the old refspec in place.
+  `agit doctor` fails while the old refspec is configured.
+- `agit fetch`/`agit pull` merge remote notes into `refs/notes/agit`
+  (fast-forward, else `git notes merge -s union`) instead of force- or
+  non-fast-forward-fetching, and merge back local notes a forced refspec
+  overwrote. `agit push` no longer fails when a teammate pushed notes first:
+  it merges theirs and retries (shared with `agit context carry --push`).
+- Readers (checkout restore, `agit why`, `agit context log`, `agit debug`,
+  MCP `get_history`/`get_context_for_files`, `agit context summary`) fall
+  back to `refs/notes/remotes/*/agit` for commits with no local note, so a
+  teammate's context is visible right after a plain `git fetch`. The restored
+  checkout context gains an additive `noteRef` field when it came from there.
 - `agit init` (and the first `record_context` in a repo) adds `.agit/` to
   `.git/info/exclude`, so `git add .` can no longer commit agit's local agent
   state. A `.gitignore` rule that already covers it is respected, and the

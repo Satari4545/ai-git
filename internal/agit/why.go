@@ -222,20 +222,21 @@ func openWhyRepo() (*whyRepo, error) {
 	return repo, nil
 }
 
-// One `git notes list` for the whole report instead of one `notes show`
-// per candidate commit.
+// One `git notes list` per notes ref for the whole report instead of one
+// `notes show` per candidate commit. Like agitNotesReader, local notes win
+// and remote-tracking notes fill commits that have no local note.
 func loadWhyNotesMap(top string) (map[string]string, error) {
-	out, err := runWhyGit(top, "notes", "--ref=agit", "list")
-	if err != nil {
+	run := func(args ...string) (string, error) { return runWhyGit(top, args...) }
+	index := map[string]noteLocation{}
+	if err := indexNotes(run, NotesRef, index); err != nil {
 		return nil, fmt.Errorf("could not list AGIT notes: %v", err)
 	}
-	notes := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
-		fields := strings.Fields(line)
-		if len(fields) != 2 {
-			continue
-		}
-		notes[fields[1]] = fields[0]
+	for _, ref := range notesTrackingRefs(run) {
+		_ = indexNotes(run, ref, index)
+	}
+	notes := make(map[string]string, len(index))
+	for commit, loc := range index {
+		notes[commit] = loc.blob
 	}
 	return notes, nil
 }

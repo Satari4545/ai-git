@@ -9,10 +9,6 @@ import (
 	gitwrap "github.com/Satari4545/ai-git/internal/git"
 )
 
-// Without this refspec, plain `git fetch` silently skips agit notes;
-// `agit fetch` covers the explicit path, this covers the plain-git path.
-const notesFetchRefspec = "+" + NotesRef + ":" + NotesRef
-
 func Init() error {
 	if !inGitRepo() {
 		fmt.Println("agit: no git repo here, running git init")
@@ -62,18 +58,34 @@ func ensureNotesFetchRefspec() error {
 	return nil
 }
 
+// ensureRemoteNotesRefspec makes plain `git fetch` bring the remote's agit
+// notes into its tracking ref (see notesync.go). It migrates the legacy
+// forced refspec in place and leaves every other refspec alone.
 func ensureRemoteNotesRefspec(name string) error {
-	existing, _ := gitwrap.OutputQuiet("config", "--get-all", "remote."+name+".fetch")
-	for _, line := range strings.Split(existing, "\n") {
-		if strings.Contains(line, NotesRef) {
-			fmt.Printf("agit: notes refspec already configured for '%s'\n", name)
-			return nil
+	key := "remote." + name + ".fetch"
+	report := inspectNotesRefspecs(name, remoteFetchRefspecs(name))
+	switch {
+	case report.legacy && report.tracking:
+		if err := gitwrap.Run("config", "--unset-all", key, legacyNotesRefspecPattern); err != nil {
+			return err
 		}
+		fmt.Printf("agit: removed the old forced notes refspec from '%s'\n", name)
+	case report.legacy:
+		if err := gitwrap.Run("config", "--replace-all", key, notesFetchRefspec(name), legacyNotesRefspecPattern); err != nil {
+			return err
+		}
+		fmt.Printf("agit: migrated '%s' notes refspec: plain git fetch now updates %s instead of overwriting your local notes\n", name, notesTrackingRef(name))
+	case report.tracking:
+		fmt.Printf("agit: notes refspec already configured for '%s'\n", name)
+	default:
+		if err := gitwrap.Run("config", "--add", key, notesFetchRefspec(name)); err != nil {
+			return err
+		}
+		fmt.Printf("agit: configured '%s' so plain git fetch brings teammates' agit notes into %s\n", name, notesTrackingRef(name))
 	}
-	if err := gitwrap.Run("config", "--add", "remote."+name+".fetch", notesFetchRefspec); err != nil {
-		return err
+	for _, spec := range report.direct {
+		fmt.Printf("agit: warning: %s %q fetches straight into %s, so plain git fetch can overwrite unpushed local notes; agit leaves your refspecs alone\n", key, spec, NotesRef)
 	}
-	fmt.Printf("agit: configured '%s' to fetch agit notes on plain git fetch\n", name)
 	return nil
 }
 
