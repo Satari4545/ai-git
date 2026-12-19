@@ -71,6 +71,14 @@
   message as a second paragraph to a message given that way. It also no
   longer adds `-m` next to `-F`/`-C`/`-c`, which git rejects.
 
+### Docs and help
+
+- `agit --help` groups commands by task (get started, record, read, share,
+  configure). The `agit init` quickstart now mentions `agit hooks install`
+  and `agit why`.
+- New `docs/` (command reference, internals, privacy), plus
+  `CONTRIBUTING.md` and `RELEASING.md`.
+
 ## v0.2.0 (2026-10-02)
 
 First release with the full bridge lineup and handoff UX.
