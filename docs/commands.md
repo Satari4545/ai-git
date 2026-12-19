@@ -1,0 +1,357 @@
+# Command reference
+
+`agit` is installed by the npm package `agentic-git`. Any command that isn't
+listed here goes straight to `git` unchanged, so `agit status` and `agit log`
+work as usual. Run `agit --help` for the short version of this page.
+
+- [Setup](#setup): `init`, `mcp install`, `hooks`, `bridge`, `doctor`
+- [Recording and committing](#recording-and-committing): `mcp record-context`, `commit`, `context status`, `hook post-commit`
+- [Reading context](#reading-context): `why`, `context log`, `checkout`, `mcp get-context`, `debug`
+- [Sharing and merging](#sharing-and-merging): `push`, `fetch`, `pull`, `context carry`, `context summary`
+- [Configuration](#configuration): `config`, git config keys, environment variables
+- [MCP server](#mcp-server): `mcp serve`
+
+---
+
+## Setup
+
+### `agit init`
+
+Sets up the current repository. It's safe to run more than once. If the
+directory isn't a git repo yet, `agit init` runs `git init` first.
+
+- For every remote, it adds the fetch refspec
+  `+refs/notes/agit:refs/notes/agit`, so plain `git fetch` also brings
+  context notes. Without any remote, it skips this step. `agit fetch` syncs
+  notes either way.
+- It adds `refs/notes/agit` to `notes.rewriteRef`. The key is multi-valued, so
+  agit appends to it and never replaces existing values. This makes
+  `git commit --amend` and `git rebase` keep notes.
+- It adds `.agit/` to `.git/info/exclude` unless an ignore rule already covers
+  it. Your tracked `.gitignore` is never modified.
+- It prints a short quickstart. The quickstart suggests an `agit mcp install`
+  target based on the agent CLIs found on `PATH`, and it suggests
+  `agit hooks install` when the hook is missing.
+
+`agit init` doesn't install the hook or any MCP config. Those are separate
+steps.
+
+### `agit mcp install <target>`
+
+Registers the agit MCP server (`agit mcp serve`) with an agent.
+
+| Target | What it does |
+| --- | --- |
+| `codex` | Adds `[mcp_servers.agit]` to `~/.codex/config.toml`. |
+| `claude` | Prints `claude mcp add --transport stdio --scope user agit -- agit mcp serve` for you to run. It doesn't change any files. |
+| `cursor` | Merges an `agit` entry into `mcpServers` in `~/.cursor/mcp.json`. |
+| `gemini` | Merges an `agit` entry into `mcpServers` in `~/.gemini/settings.json`. |
+| `opencode` | Writes OpenCode's schema (`"mcp"` key, `"type": "local"`, array `command`) to `~/.config/opencode/opencode.json`. If an `opencode.jsonc` already exists there, it writes to that file instead. |
+| `pi` | Runs `pi mcp add`. If that fails, it writes `~/.pi/agent/mcp.json` directly. |
+
+On Windows, the server command is the absolute path of the `agit.exe` that ran
+the install. MCP hosts start processes without a shell, so a bare `agit`
+would not resolve.
+
+### `agit hooks install|uninstall|status`
+
+Manages a `post-commit` hook that lets plain `git commit` attach recorded
+context.
+
+- `install` writes the hook into the directory git uses for hooks, which
+  respects `core.hooksPath` and linked worktrees. The hook calls the absolute
+  path of the current `agit` binary and falls back to `agit` on `PATH`.
+  - If a sh `post-commit` hook already exists, agit adds a block between
+    `# >>> agit >>>` and `# <<< agit <<<`.
+  - agit won't edit a hook that isn't a sh script, or one that isn't
+    executable. In that case, call `agit hook post-commit` from your hook or
+    hook manager (Husky, lefthook) yourself, and ignore its exit status.
+- `uninstall` removes only agit's block. If agit created the file and nothing
+  else remains in it, agit deletes the file.
+- `status` shows the hooks directory, whether the hook is installed, and the
+  binary it calls.
+
+### `agit bridge`
+
+Bridges connect `agit commit` (provider) and `agit checkout` (feed) to an
+agent CLI.
+
+```sh
+agit bridge list                              # claude-code, codex, cursor, gemini, opencode, pi
+agit bridge <agent> install                   # set agit.contextCommand and agit.bridge
+agit bridge <agent> provider                  # ask the agent for context JSON and print it
+agit bridge <agent> feed                      # deliver .agit/state/checkout.json to the agent now
+agit bridge <agent> session set <id>|get|unset|list
+agit bridge claude-code hook                  # entry point of the Claude Code SessionStart hook
+```
+
+- `install` sets `agit.contextCommand` to `agit bridge <agent> provider` and
+  `agit.bridge` to `<agent>` in the repo's git config. For `claude-code`, it
+  also registers a `SessionStart` hook in `~/.claude/settings.json`.
+- `session` subcommands work for `codex`, `cursor`, `gemini`, `opencode`, and
+  `pi`. `session list` is supported for `codex` and `pi` only.
+- Feed session choice:
+  - A pinned session always wins.
+  - For Codex and Pi, the only live session for the repo is used silently. If
+    there are several, agit uses the most recent one and prints a notice.
+  - Otherwise agit uses the agent's own "latest" flag.
+
+### `agit doctor`
+
+Prints PASS, WARN, or FAIL for each of these checks:
+
+- git repository
+- notes refspec
+- `notes.rewriteRef`
+- bridge configured
+- bridge CLI on `PATH`
+- MCP server installed for the active bridge
+- post-commit hook
+- local notes
+- restored checkout context
+
+It exits non-zero when any check FAILs.
+
+---
+
+## Recording and committing
+
+### `agit mcp record-context`
+
+Writes the active agent context to `.agit/state/current.json`. Agents do the
+same thing through the MCP `record_context` tool. `agit agent write` is an
+alias.
+
+| Flag | Field | Notes |
+| --- | --- | --- |
+| `--intent <text>` | `intentSummary` | Required. |
+| `--message <text>` | `commitMessageSuggestion` | Defaults to the intent. |
+| `--files <a,b>` | `activeFiles` | Comma-separated. |
+| `--decisions <a,b>` | `decisions` | Comma-separated, so items can't contain commas. |
+| `--risks <a,b>` | `risks` | Comma-separated. |
+| `--next-steps <a,b>` | `nextSteps` | Comma-separated. |
+| `--planned <text>` | `plannedDelta` | |
+| `--actual <text>` | `actualDelta` | |
+| `--provider <name>` | `provider` | Defaults to `manual-cli`. |
+| `--task-id <id>` | `taskID` | |
+| `--repo <url>` | `repo` | Defaults to `remote.origin.url`. |
+| `--branch <name>` | `branch` | Defaults to the current branch. |
+| `--base-commit <sha>` | `baseCommit` | Defaults to `HEAD`. |
+
+Every field is redacted and size-capped before it's written (see
+[privacy.md](privacy.md)). Writing new context makes it attachable again.
+
+### `agit commit [agit flags] [git commit args...]`
+
+Wraps `git commit` and attaches the context as a note.
+
+1. If `agit.contextCommand` (or `AGIT_CONTEXT_COMMAND`) is set, agit runs it.
+   The command must print context JSON to stdout. It times out after 60
+   seconds by default. Skip this step with `--no-agent-context`.
+2. agit loads `.agit/state/current.json` and refuses to commit when the
+   context is:
+   - **missing:** override with `--allow-missing-context`.
+   - **stale** (older than 10 minutes): override with `--allow-stale-context`.
+   - **already used by another commit:** record new context, or pass
+     `--allow-missing-context` to commit without it. `--amend` of the commit
+     that used the context may reuse it.
+3. If you gave no message (`-m`, `-F`, `-C`, or `-c`), agit uses the agent's
+   suggested message.
+4. When the message comes from `-m` (yours, or the suggestion from step 3),
+   agit appends an `Agit-Context-ID: ctx_sha256:...` trailer. With `-F`, `-C`,
+   or `-c` it doesn't.
+5. After `git commit` succeeds, agit writes the note to `refs/notes/agit`.
+   Even with `--allow-missing-context`, a note with `logicState` (file list and
+   diffstat) is still attached.
+
+Additional agit flags:
+
+- `--intent <text>`: overrides the intent stored in `logicState`.
+- `--quiet`: suppresses the progress lines.
+
+All other arguments, including clustered short options such as `-am "msg"`,
+go to `git commit`.
+
+### `agit context status`
+
+Shows the repo, branch, `HEAD`, whether active context is present, its age,
+and whether it's fresh (10 minutes or less) or consumed (already attached to a
+commit). It also shows whether a restored checkout context exists, plus
+`git status --short`.
+
+### `agit hook post-commit`
+
+Run by the installed hook; you don't normally call it yourself. It always
+exits 0. It attaches the active context to `HEAD` only when all of these are
+true:
+
+- `HEAD` has no agit note yet.
+- No rebase, and no multi-commit cherry-pick or revert, is in progress.
+- The context is fresh and unused.
+
+It never calls the provider, never adds a trailer, and never amends. It skips
+commits made by `agit commit` (`AGIT_COMMIT_IN_PROGRESS=1`).
+
+---
+
+## Reading context
+
+### `agit why <path>[:<line>|:<start>-<end>]... [-n N] [--json]`
+
+Shows the context recorded on the commits that shaped a file, directory, or
+line range, newest first.
+
+- **Paths** use `git log --follow`, so renames are tracked. Directories use
+  `git log`.
+- **Line ranges** use `git blame` on the working-tree file, so line numbers
+  match what you see in your editor. Lines that aren't committed yet are
+  skipped.
+- `-n N` / `--max-count N`: the number of commits with context to show per
+  path. The default is 10 and the maximum is 50. agit examines at most 200
+  commits per path.
+- `--json`: prints the stable `agit.why.v0` schema (`results[]`, each with
+  `commits[]` holding `commit`, `subject`, `contextID`, `provider`, `intent`,
+  `decisions`, `risks`, `nextSteps`, and `activeFiles`).
+- Use `--` before paths that start with `-`.
+- If a path can't be resolved, that path gets an `error` field and the others
+  still print. The command exits non-zero in that case.
+
+`agit why` reads local notes only. Run `agit fetch` first to see teammates'
+context.
+
+### `agit context log [-n N] [--json] [-- <path>...]`
+
+Lists recent commits (20 by default) with their context. Commits without a
+note print `no agit context`. Paths after `--` filter the log the way
+`git log -- <path>` does.
+
+### `agit checkout [--feed-context|--no-feed-context] [git checkout args...]`
+
+Runs `git checkout`, then restores the note on `HEAD` into
+`.agit/state/checkout.json`. If `HEAD` has no note, agit deletes any old
+`checkout.json`.
+
+Then it feeds the restored context to the agent:
+
+- The feed is on by default. Change it with
+  `agit config checkout-feed enable|disable|prompt`. The per-checkout flags
+  override the config.
+- The feed goes to the bridge in `agit.bridge`. If that's unset, it goes to
+  Codex.
+- A failed feed prints a warning, and the checkout still succeeds.
+- `prompt` asks only when stdin is a terminal.
+
+### `agit mcp get-context`
+
+Prints `.agit/state/checkout.json`, the same data the MCP `get_context` tool
+returns.
+
+### `agit debug`
+
+Prints the agit note on `HEAD`. When the note holds several concatenated
+contexts, it says so and shows the merged view.
+
+---
+
+## Sharing and merging
+
+### `agit push [git push args...]`
+
+Runs `git push` with your arguments, then `git push <remote> refs/notes/agit`.
+The remote is the first non-flag argument, or `origin`.
+
+### `agit fetch [git fetch args...]` / `agit pull [git pull args...]`
+
+Runs `git fetch` or `git pull`, then fetches `refs/notes/agit` from the
+remote, if the remote has that ref.
+
+### `agit context carry <base>..<head> --onto <commit> [--dry-run] [--push <remote>]`
+
+Copies the notes of the commits in `<base>..<head>` onto one target commit,
+typically the commit GitHub created for a squash or rebase merge. (An empty
+side of the range means `HEAD`.)
+
+- **Combined note:** the newest source note's top-level keys stay primary.
+  `carriedFrom` lists every source. `contextID` is recomputed over the
+  combined payload.
+- **Idempotent.** An existing note on the target is merged in, not dropped.
+  If the range is already in the target's history (a normal merge), carry
+  does nothing.
+- **Missing notes:** carry reports commits whose message names an
+  `Agit-Context-ID` but have no local note. It also checks the target's own
+  trailers.
+- `--dry-run` (`-n`) prints the note without writing it. It can't be combined
+  with `--push`.
+- `--push <remote>` fetches the remote notes, merges them with the local ones,
+  and pushes. If a concurrent update rejects the push, carry retries.
+
+### `agit context summary <base>..<head> [--markdown|--json]`
+
+Summarizes a range of commits, such as a PR:
+
+- the providers involved
+- intents, decisions, and risks, with duplicates removed
+- the next steps from the latest context
+- a per-commit table
+
+It counts commits without context and commits with a trailer but no note.
+Every string is redacted, even when `agit.redact` is off, and capped in size.
+The Markdown output starts with `<!-- agit-context -->` and stays under GitHub
+comment limits. `--json` uses the schema `agit.pr-context-summary.v0`.
+
+---
+
+## Configuration
+
+### `agit config`
+
+```sh
+agit config context-provider set <command>|get|unset   # agit.contextCommand
+agit config context-timeout <seconds>                  # agit.contextTimeoutSec (default 60)
+agit config checkout-feed enable|disable|prompt|status # agit.checkoutFeed (default enabled)
+agit config redact on|off|status                       # agit.redact (default on)
+```
+
+### Git config keys
+
+All keys are set per repository with `git config`.
+
+| Key | Meaning |
+| --- | --- |
+| `agit.contextCommand` | Provider command `agit commit` runs (`sh -c` on Unix, PowerShell on Windows). |
+| `agit.contextTimeoutSec` | Provider timeout in seconds. |
+| `agit.bridge` | Active bridge for the checkout feed. Defaults to `codex`. |
+| `agit.checkoutFeed` | `true`, `false`, or `prompt`. |
+| `agit.redact` | `false`, `off`, `0`, or `no` disables redaction of recorded context. |
+| `agit.codexSession`, `agit.cursorSession`, `agit.geminiSession`, `agit.opencodeSession`, `agit.piSession` | Pinned sessions. |
+| `notes.rewriteRef` | Set by `agit init` to include `refs/notes/agit`. |
+| `remote.<name>.fetch` | `agit init` adds `+refs/notes/agit:refs/notes/agit`. |
+
+### Environment variables
+
+| Variable | Effect |
+| --- | --- |
+| `AGIT_CONTEXT_COMMAND` | Overrides `agit.contextCommand`. |
+| `AGIT_CONTEXT_TIMEOUT_SEC` | Overrides `agit.contextTimeoutSec`. |
+| `AGIT_INTENT` | Intent stored in `logicState` by `agit commit` when `--intent` isn't given. |
+| `AGIT_SYSTEM_PROMPT` | Stored verbatim as `logicState.mcp.systemPrompt` (default `"unknown"`). See [privacy.md](privacy.md). |
+| `AGIT_CODEX_SESSION_ID`, `AGIT_CURSOR_SESSION_ID`, `AGIT_GEMINI_SESSION_ID`, `AGIT_OPENCODE_SESSION_ID`, `AGIT_PI_SESSION_ID` | Override the pinned session. |
+
+The provider command receives `AGIT_REPO`, `AGIT_BRANCH`, and `AGIT_HEAD` in
+its environment.
+
+---
+
+## MCP server
+
+### `agit mcp serve`
+
+Runs the MCP server over stdio. It uses JSON-RPC, one message per line, with
+a 16 MB message limit. Agents start it themselves after `agit mcp install`.
+For the tool list, see
+[how-it-works.md](how-it-works.md#mcp-tools).
+
+## Other
+
+- `agit version` (`-v`, `--version`) prints the version.
+- `agit help` (`-h`, `--help`) prints the help text.
