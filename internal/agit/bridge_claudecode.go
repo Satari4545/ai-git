@@ -427,6 +427,64 @@ func claudeCodeNativeHookInstalled() bool {
 	return false
 }
 
+// claudeCodePluginName is the name of the agit Claude Code plugin
+// (plugins/agit). Claude Code keys it in enabledPlugins as
+// "agit@<marketplace>".
+const claudeCodePluginName = "agit"
+
+// claudeCodePluginEnabled reports whether the agit Claude Code plugin is
+// enabled, and in which settings file. Local project settings override
+// shared project settings, which override user settings, so the first file
+// that names the plugin decides. Unreadable files are skipped.
+func claudeCodePluginEnabled() (enabled bool, where string) {
+	var paths []string
+	if top, err := gitTopLevel(); err == nil {
+		dir := filepath.Join(filepath.FromSlash(top), ".claude")
+		paths = append(paths, filepath.Join(dir, "settings.local.json"), filepath.Join(dir, "settings.json"))
+	}
+	if path, err := claudeCodeSettingsPath(); err == nil {
+		paths = append(paths, path)
+	}
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var settings struct {
+			EnabledPlugins map[string]any `json:"enabledPlugins"`
+		}
+		if json.Unmarshal(raw, &settings) != nil {
+			continue
+		}
+		named := false
+		for id, on := range settings.EnabledPlugins {
+			if strings.HasPrefix(id, claudeCodePluginName+"@") {
+				named = true
+				if on == true {
+					return true, path
+				}
+			}
+		}
+		if named {
+			return false, path
+		}
+	}
+	return false, ""
+}
+
+// claudeCodeUserMCPServer reports whether ~/.claude.json declares a
+// user-scoped agit MCP server, which `claude mcp add --scope user agit`
+// (the command `agit mcp install claude` prints) writes there.
+func claudeCodeUserMCPServer() (path string, ok bool) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	path = filepath.Join(home, ".claude.json")
+	found, _, err := jsonMCPHasAgit(path)
+	return path, err == nil && found
+}
+
 // hookEntryHasCommand reports whether a SessionStart hook entry already
 // runs the given command. It matches on the serialized entry so minor
 // schema drift in settings.json does not break idempotency.

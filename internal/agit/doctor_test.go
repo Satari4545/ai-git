@@ -378,3 +378,73 @@ func TestDoctorOpencodeMCPKeyNotMcpServers(t *testing.T) {
 		t.Error("bridgeMCPInstalled(opencode) = true for mcpServers-key config, want false (OpenCode uses the mcp key)")
 	}
 }
+
+// TestDoctorClaudeCodePlugin: doctor recognizes the agit Claude Code
+// plugin (enabledPlugins, local over project over user settings), counts
+// it as delivering checkout context without a bridge, and warns when the
+// native hook or a `claude mcp add` server duplicates it.
+func TestDoctorClaudeCodePlugin(t *testing.T) {
+	home := t.TempDir()
+	testutil.SetHome(t, home)
+	dir := testutil.InitRepo(t)
+	userSettings := filepath.Join(home, ".claude", "settings.json")
+
+	doctor := func() string {
+		t.Helper()
+		return captureStdout(t, func() {
+			if err := Doctor(); err != nil {
+				t.Fatalf("Doctor() = %v, want nil (duplicates are WARN, not FAIL)", err)
+			}
+		})
+	}
+
+	out := doctor()
+	if !strings.Contains(out, "[SKIP] Claude Code plugin") || !strings.Contains(out, "[WARN] bridge configured") {
+		t.Errorf("without the plugin: want SKIP plugin and WARN bridge\n%s", out)
+	}
+
+	testutil.WriteFile(t, userSettings, `{"enabledPlugins":{"other@x":true,"agit@ai-git":true}}`)
+	out = doctor()
+	for _, want := range []string{
+		"[PASS] Claude Code plugin",
+		"enabled in " + userSettings,
+		"[PASS] bridge configured",
+		"plugin injects checkout context",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("plugin enabled: doctor output missing %q\n%s", want, out)
+		}
+	}
+
+	// Project-local settings that turn the plugin off win over user settings.
+	testutil.WriteFile(t, filepath.Join(dir, ".claude", "settings.local.json"), `{"enabledPlugins":{"agit@ai-git":false}}`)
+	if out = doctor(); !strings.Contains(out, "[SKIP] Claude Code plugin") {
+		t.Errorf("plugin disabled in local settings: want SKIP\n%s", out)
+	}
+	if err := os.Remove(filepath.Join(dir, ".claude", "settings.local.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	// The native hook and a user-scoped MCP server duplicate the plugin.
+	b, err := GetBridge("claude-code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Install(); err != nil {
+		t.Fatalf("Install failed: %v", err)
+	}
+	claudeJSON := filepath.Join(home, ".claude.json")
+	testutil.WriteFile(t, claudeJSON, `{"mcpServers":{"agit":{"type":"stdio","command":"agit","args":["mcp","serve"]}}}`)
+	testutil.FakeCLIOnPath(t, "claude", testutil.FakeCLI{Stdout: "agit: agit mcp serve (stdio)\n"})
+	out = doctor()
+	for _, want := range []string{
+		"[WARN] Claude Code plugin",
+		"agit bridge claude-code install",
+		"claude mcp remove agit --scope user",
+		claudeJSON,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("duplicates: doctor output missing %q\n%s", want, out)
+		}
+	}
+}
