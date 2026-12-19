@@ -27,11 +27,13 @@ const maxRangeCommits = 500
 // a squash commit can carry several of these trailers.
 var contextIDTrailerRe = regexp.MustCompile(`(?mi)^[ \t]*Agit-Context-ID:[ \t]*(\S+)[ \t]*$`)
 
-const carryUsage = "usage: agit context carry <base>..<head> --onto <commit> [--dry-run] [--push <remote>]"
+const carryUsage = "usage: agit context carry <base>..<head> (--onto <commit> | --onto-range <newbase>..<newhead> | --merged <commit>) [--dry-run] [--push <remote>]"
 
 type carryOptions struct {
 	rangeSpec string
-	onto      string
+	onto      string // one combined note on this commit (squash)
+	ontoRange string // one note per rebased commit in this range
+	merged    string // detect how the range was merged into this commit
 	dryRun    bool
 	pushTo    string
 }
@@ -98,23 +100,27 @@ func ContextCarry(args []string) error {
 
 func parseCarryArgs(args []string) (carryOptions, error) {
 	var opts carryOptions
+	valueFlags := map[string]*string{
+		"--onto":       &opts.onto,
+		"--onto-range": &opts.ontoRange,
+		"--merged":     &opts.merged,
+		"--push":       &opts.pushTo,
+	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		name, value, hasValue := strings.Cut(a, "=")
+		if dst, ok := valueFlags[name]; ok {
+			if !hasValue {
+				if i+1 >= len(args) || args[i+1] == "" {
+					return opts, fmt.Errorf("%s requires a value (%s)", name, carryUsage)
+				}
+				i++
+				value = args[i]
+			}
+			*dst = value
+			continue
+		}
 		switch {
-		case a == "--onto" || a == "--push":
-			if i+1 >= len(args) || args[i+1] == "" {
-				return opts, fmt.Errorf("%s requires a value (%s)", a, carryUsage)
-			}
-			i++
-			if a == "--onto" {
-				opts.onto = args[i]
-			} else {
-				opts.pushTo = args[i]
-			}
-		case strings.HasPrefix(a, "--onto="):
-			opts.onto = strings.TrimPrefix(a, "--onto=")
-		case strings.HasPrefix(a, "--push="):
-			opts.pushTo = strings.TrimPrefix(a, "--push=")
 		case a == "--dry-run" || a == "-n":
 			opts.dryRun = true
 		case strings.HasPrefix(a, "-"):
@@ -125,8 +131,17 @@ func parseCarryArgs(args []string) (carryOptions, error) {
 			return opts, fmt.Errorf("unexpected argument %q (%s)", a, carryUsage)
 		}
 	}
-	if opts.rangeSpec == "" || opts.onto == "" {
+	targets := 0
+	for _, v := range []string{opts.onto, opts.ontoRange, opts.merged} {
+		if v != "" {
+			targets++
+		}
+	}
+	if opts.rangeSpec == "" || targets == 0 {
 		return opts, errors.New(carryUsage)
+	}
+	if targets > 1 {
+		return opts, fmt.Errorf("use only one of --onto, --onto-range, and --merged (%s)", carryUsage)
 	}
 	if opts.dryRun && opts.pushTo != "" {
 		return opts, errors.New("--dry-run and --push cannot be combined")
@@ -168,12 +183,8 @@ func resolveCommit(rev string) (string, error) {
 // listRangeCommits returns the commits in the range oldest first, each
 // with its logical AGIT note (if any) and Agit-Context-ID trailers.
 func listRangeCommits(r commitRange) ([]rangeCommit, error) {
-	countOut, err := gitwrap.OutputQuiet("rev-list", "--count", r.revs())
-	if err != nil {
-		return nil, fmt.Errorf("git rev-list %s failed: %w", r.spec, err)
-	}
-	if n, _ := strconv.Atoi(countOut); n > maxRangeCommits {
-		return nil, fmt.Errorf("range %s has %d commits (max %d); check the base", r.spec, n, maxRangeCommits)
+	if err := checkRangeSize(r); err != nil {
+		return nil, err
 	}
 
 	out, err := gitwrap.OutputQuiet("log", "--reverse", "--format=%H%x1f%h%x1f%P%x1f%s%x1f%B%x1e", r.revs(), "--")
@@ -205,6 +216,19 @@ func listRangeCommits(r commitRange) ([]rangeCommit, error) {
 	return commits, nil
 }
 
+// checkRangeSize rejects ranges far larger than any PR, which almost
+// always means a wrong base.
+func checkRangeSize(r commitRange) error {
+	countOut, err := gitwrap.OutputQuiet("rev-list", "--count", r.revs())
+	if err != nil {
+		return fmt.Errorf("git rev-list %s failed: %w", r.spec, err)
+	}
+	if n, _ := strconv.Atoi(countOut); n > maxRangeCommits {
+		return fmt.Errorf("range %s has %d commits (max %d); check the base", r.spec, n, maxRangeCommits)
+	}
+	return nil
+}
+
 func contextIDTrailers(message string) []string {
 	var ids []string
 	for _, m := range contextIDTrailerRe.FindAllStringSubmatch(message, -1) {
@@ -213,17 +237,37 @@ func contextIDTrailers(message string) []string {
 	return ids
 }
 
-// carryNotes writes (or, with dryRun, prints) one combined note on the
-// target. It reports whether the local notes ref changed.
+// carryNotes writes (or, with dryRun, prints) the carried notes. It
+// reports whether the local notes ref changed.
 func carryNotes(opts carryOptions) (bool, error) {
 	r, err := resolveCommitRange(opts.rangeSpec)
 	if err != nil {
 		return false, err
 	}
-	target, err := resolveCommit(opts.onto)
-	if err != nil {
-		return false, err
+	switch {
+	case opts.ontoRange != "":
+		targets, err := resolveCommitRange(opts.ontoRange)
+		if err != nil {
+			return false, err
+		}
+		return carryOntoRange(r, targets, opts.dryRun)
+	case opts.merged != "":
+		merged, err := resolveCommit(opts.merged)
+		if err != nil {
+			return false, err
+		}
+		return carryOntoMerged(r, merged, opts.dryRun)
+	default:
+		target, err := resolveCommit(opts.onto)
+		if err != nil {
+			return false, err
+		}
+		return carryOntoCommit(r, target, opts.dryRun)
 	}
+}
+
+// carryOntoCommit writes one combined note on target: the squash case.
+func carryOntoCommit(r commitRange, target string, dryRun bool) (bool, error) {
 	targetShort := shortSHA(target)
 
 	// Merge commits and fast-forwards keep the original commits (and their
@@ -237,24 +281,54 @@ func carryNotes(opts carryOptions) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	cands, missing := carryCandidates(commits)
+	reportMissingNotes(missing)
+	sources := withNotes(cands)
+	if len(sources) == 0 {
+		fmt.Printf("agit: no AGIT notes on the %d commit(s) in %s; nothing to carry\n", len(cands), r.spec)
+		return false, nil
+	}
 
-	var sources []noteSource
-	existing, hasExisting, err := readAgitNote(target)
+	plan, err := planTargetNote(target, sources)
 	if err != nil {
-		return false, fmt.Errorf("existing AGIT note on %s is unreadable (%v); refusing to overwrite it", targetShort, err)
+		return false, err
 	}
-	if hasExisting {
-		var obj noteObject
-		if err := json.Unmarshal(existing, &obj); err != nil || obj == nil {
-			return false, fmt.Errorf("existing AGIT note on %s is not a JSON object; refusing to overwrite it", targetShort)
-		}
-		subject, _ := gitwrap.OutputQuiet("log", "-1", "--format=%s", target)
-		sources = append(sources, noteSource{commit: target, subject: subject, note: obj})
+	reportTargetTrailers(target, plan.merged)
+
+	if plan.unchanged {
+		fmt.Printf("agit: %s already carries this context; nothing to do\n", targetShort)
+		return false, nil
 	}
 
-	carried, considered := 0, 0
+	if dryRun {
+		fmt.Printf("agit: dry run: would write context from %d of %d commit(s) onto %s:\n", len(sources), len(cands), targetShort)
+		fmt.Println(string(plan.payload))
+		return false, nil
+	}
+
+	if err := writeAgitNote(target, plan.payload); err != nil {
+		return false, err
+	}
+	fmt.Printf("agit: carried context from %d of %d commit(s) onto %s\n", len(sources), len(cands), targetShort)
+	return true, nil
+}
+
+// carryCandidate is a commit a squash or rebase rewrites, with its decoded
+// note when it has one that can be carried.
+type carryCandidate struct {
+	rangeCommit
+	obj noteObject // nil: no note, or one that cannot be carried
+}
+
+// carryCandidates returns the range's commits that can carry context
+// (merge commits without a note are not counted) and the commits whose
+// trailer names a context that has no note here. Unreadable notes are
+// reported and skipped.
+func carryCandidates(commits []rangeCommit) ([]carryCandidate, []string) {
+	var cands []carryCandidate
 	var missing []string
 	for _, c := range commits {
+		cand := carryCandidate{rangeCommit: c}
 		switch c.status() {
 		case statusMerge:
 			continue
@@ -268,49 +342,129 @@ func carryNotes(opts carryOptions) (bool, error) {
 				fmt.Fprintf(os.Stderr, "agit: warning: skipping non-object note on %s\n", c.Short)
 				break
 			}
-			sources = append(sources, noteSource{commit: c.Commit, subject: c.Subject, note: obj})
-			carried++
+			cand.obj = obj
 		}
-		considered++
+		cands = append(cands, cand)
 	}
+	return cands, missing
+}
 
+func withNotes(cands []carryCandidate) []carryCandidate {
+	var out []carryCandidate
+	for _, c := range cands {
+		if c.obj != nil {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func reportMissingNotes(missing []string) {
 	if len(missing) > 0 {
 		fmt.Printf("agit: %d commit(s) name an Agit-Context-ID but have no note here (not pushed?): %s\n", len(missing), strings.Join(missing, ", "))
 	}
-	if carried == 0 {
-		fmt.Printf("agit: no AGIT notes on the %d commit(s) in %s; nothing to carry\n", considered, r.spec)
-		return false, nil
-	}
-
-	payload, merged, err := buildCarriedNote(sources)
-	if err != nil {
-		return false, err
-	}
-	reportTargetTrailers(target, merged)
-
-	if hasExisting && compactJSON(existing) == compactJSON(payload) {
-		fmt.Printf("agit: %s already carries this context; nothing to do\n", targetShort)
-		return false, nil
-	}
-
-	if opts.dryRun {
-		fmt.Printf("agit: dry run: would write context from %d of %d commit(s) onto %s:\n", carried, considered, targetShort)
-		fmt.Println(string(payload))
-		return false, nil
-	}
-
-	if err := writeAgitNote(target, payload); err != nil {
-		return false, err
-	}
-	fmt.Printf("agit: carried context from %d of %d commit(s) onto %s\n", carried, considered, targetShort)
-	return true, nil
 }
 
-// buildCarriedNote merges the sources and recomputes contextID over the
-// combined payload, so it identifies exactly this set of contexts. The
-// output is deterministic, which makes carrying idempotent.
+// notePlan is the note one target commit should end up with.
+type notePlan struct {
+	target    string
+	sources   []carryCandidate
+	payload   []byte
+	merged    noteObject // the logical note the target will hold
+	unchanged bool       // the target already carries every source
+}
+
+// planTargetNote computes the note target gets when sources (oldest first)
+// are carried onto it. An existing note on target is merged in, never
+// dropped, and an unreadable one stops the carry rather than being
+// overwritten.
+func planTargetNote(target string, sources []carryCandidate) (notePlan, error) {
+	plan := notePlan{target: target, sources: sources}
+	existing, hasExisting, err := readAgitNote(target)
+	if err != nil {
+		return plan, fmt.Errorf("existing AGIT note on %s is unreadable (%v); refusing to overwrite it", shortSHA(target), err)
+	}
+
+	var noteSources []noteSource
+	if hasExisting {
+		var obj noteObject
+		if err := json.Unmarshal(existing, &obj); err != nil || obj == nil {
+			return plan, fmt.Errorf("existing AGIT note on %s is not a JSON object; refusing to overwrite it", shortSHA(target))
+		}
+		if noteCovers(obj, sources) {
+			plan.merged, plan.unchanged = obj, true
+			return plan, nil
+		}
+		// A verbatim copy of a source note (what notes.rewriteRef leaves
+		// after a local rebase) is that source, not a context of its own.
+		if !copiesASource(existing, sources) {
+			subject, _ := gitwrap.OutputQuiet("log", "-1", "--format=%s", target)
+			noteSources = append(noteSources, noteSource{commit: target, subject: subject, note: obj})
+		}
+	}
+	for _, c := range sources {
+		noteSources = append(noteSources, noteSource{commit: c.Commit, subject: c.Subject, note: c.obj})
+	}
+
+	plan.payload, plan.merged, err = buildCarriedNote(noteSources)
+	if err != nil {
+		return plan, err
+	}
+	plan.unchanged = hasExisting && compactJSON(existing) == compactJSON(plan.payload)
+	return plan, nil
+}
+
+// noteCovers reports whether the note already holds every context the
+// sources carry, by context ID. That makes carrying idempotent, including
+// over an overlapping range and onto a commit whose note git already
+// copied during a local rebase. Sources without a context ID are never
+// covered: their payloads are compared instead.
+func noteCovers(note noteObject, sources []carryCandidate) bool {
+	have := map[string]bool{}
+	var own string
+	_ = json.Unmarshal(note["contextID"], &own)
+	have[own] = true
+	for _, e := range noteEntries(noteSource{note: note}) {
+		have[e.ContextID] = true
+	}
+	for _, c := range sources {
+		for _, e := range noteEntries(noteSource{commit: c.Commit, note: c.obj}) {
+			if e.ContextID == "" || !have[e.ContextID] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func copiesASource(existing json.RawMessage, sources []carryCandidate) bool {
+	want := compactJSON(existing)
+	for _, c := range sources {
+		if compactJSON(c.Note) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// buildCarriedNote merges the sources. With several contexts it recomputes
+// contextID over the combined payload, so it identifies exactly this set of
+// contexts. The output is deterministic, which makes carrying idempotent.
 func buildCarriedNote(sources []noteSource) ([]byte, noteObject, error) {
 	merged := mergeNoteObjects(sources)
+	var entries []carriedContext
+	_ = json.Unmarshal(merged["carriedFrom"], &entries)
+	if len(entries) == 1 && entries[0].ContextID != "" {
+		// One context keeps its own ID, so it still matches the
+		// Agit-Context-ID trailer a rebase or a one-commit squash kept.
+		idRaw, err := json.Marshal(entries[0].ContextID)
+		if err != nil {
+			return nil, nil, err
+		}
+		merged["contextID"] = idRaw
+		payload, err := json.MarshalIndent(merged, "", "  ")
+		return payload, merged, err
+	}
 	delete(merged, "contextID")
 	body, err := json.Marshal(merged)
 	if err != nil {
@@ -338,10 +492,8 @@ func reportTargetTrailers(target string, merged noteObject) {
 	if len(ids) == 0 {
 		return
 	}
-	var entries []carriedContext
-	_ = json.Unmarshal(merged["carriedFrom"], &entries)
 	have := map[string]bool{}
-	for _, e := range entries {
+	for _, e := range noteEntries(noteSource{note: merged}) {
 		have[e.ContextID] = true
 	}
 	var unmatched []string

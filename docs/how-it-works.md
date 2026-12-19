@@ -85,8 +85,10 @@ sends.
 ## Context ID
 
 `contextID` is `ctx_sha256:` plus the SHA-256 of the compact JSON of
-`logicState`. A carried note is different: there, the ID is recomputed over
-the whole combined note, excluding `contextID` itself.
+`logicState`. A carried note that combines several contexts is different:
+there, the ID is recomputed over the whole combined note, excluding
+`contextID` itself. A carried note with a single context keeps that
+context's ID, so it still matches the commit's trailer after a rebase.
 
 `agit commit`, and the commit-msg hook for plain `git commit`, also append
 the ID to the commit message as a trailer:
@@ -154,31 +156,108 @@ Every agit reader parses such a note as one logical note:
 ## Squash and rebase merges
 
 GitHub's squash and rebase merges create new commits on the server, and notes
-never follow them. `agit context carry <base>..<head> --onto <commit>` writes
-one combined note on the merge commit:
+never follow them. `agit context carry <base>..<head>` copies the notes of a
+PR's commits onto the new commits. It has three target modes.
+
+**Squash: `--onto <commit>`** writes one combined note on the squash commit:
 
 - **Primary keys** come from the newest source note.
 - **`carriedFrom`** lists every source commit.
-- **`contextID`** is recomputed.
+- **`contextID`** is recomputed when the note combines several contexts.
 
-The output is deterministic, so carrying twice changes nothing. An existing
-note on the target is merged in. A rebase merge is carried onto its last
-rebased commit, not mapped commit by commit.
+**Rebase: `--onto-range <newbase>..<newhead>`** gives each rebased commit its
+original commit's note. GitHub's "Rebase and merge" replays every PR commit
+as a new commit: it keeps the author, author date, and message, sets a new
+committer, and drops commits that were empty to begin with. carry first
+checks that the target range is what a rebase creates: single-parent commits
+in one chain on `<newbase>`. Then it pairs each original commit with a
+rebased one:
 
-The GitHub Action in `.github/actions/agit-context` (example workflow:
-`examples/github-actions/agit-context.yml`) runs on `pull_request` events:
+1. **By patch:** equal `git patch-id --stable`, computed from the plumbing
+   diff, so diff drivers and user diff settings don't affect it.
+2. **By identity:** equal author, author date, and subject. This catches a
+   commit whose patch changed: a conflict resolved during the rebase, a
+   fixup squashed into it, or a context line that moved.
+
+Original commits without a counterpart fold into another commit's note. A
+`fixup!`, `squash!`, or `amend!` commit joins the commit it names, which is
+where `git rebase --autosquash` put its change. Anything else, such as a
+commit the rebase dropped because its change was already upstream, folds
+onto the last rebased commit. carry prints the pairing of each commit that
+has a note, and every fold. It refuses a target range of several commits
+where nothing matches, because that range is almost certainly the wrong
+one.
+
+**Detect: `--merged <commit>`** is what CI uses. The `pull_request` event
+doesn't say which merge method was used, so carry reads the commit graph:
+
+| Shape | How it's recognized | What carry does |
+| --- | --- | --- |
+| Merge commit or fast-forward | `<head>` is in `<commit>`'s history | Nothing: the original commits and notes are reachable. |
+| Rebase | `<commit>` and its first-parent ancestors match PR commits, by patch or identity. This yields a verified chain of 2 or more new commits ending at `<commit>`, at most one per PR commit, stopping at merge commits and shared history. | `--onto-range` over that chain. |
+| Squash, or anything unclear | Anything else, including a one-commit PR, a merge commit that doesn't contain `<head>`, and a chain that fails verification | `--onto <commit>`, which is what carry did before it knew about rebases. |
+
+Every mode is idempotent. A target whose note already holds the source
+contexts, matched by context ID, is left alone. That includes a note that
+git copied during a local rebase with `notes.rewriteRef` set. An existing
+note on a target is merged in, never dropped.
+
+The GitHub Action in `.github/actions/agit-context` runs on PR events:
 
 - **On `opened`, `synchronize`, and `reopened`:** it runs
-  `agit context summary` and creates or updates one PR comment, found through
-  the `<!-- agit-context -->` marker.
-- **On `closed` with a merge:** it runs `agit context carry ... --push`, which
-  fetches the remote notes, merges, pushes, and retries on a concurrent
-  update. Plain merge commits need no carry.
-- **On fork PRs:** it only writes the job summary. The token is read-only, and
-  the notes live in the fork.
+  `agit context summary` and creates or updates one PR comment. It finds that
+  comment by the `<!-- agit-context -->` marker, and only among comments its
+  own token wrote.
+- **On `closed` with a merge:** it runs
+  `agit context carry <base.sha>..<head.sha> --merged <merge_commit_sha> --push`.
+  That command fetches the remote notes, merges, pushes, and retries on a
+  concurrent update. GitHub sets `merge_commit_sha` to the merge commit, the
+  squash commit, or, for a rebase, the commit the base branch was updated
+  to: the last rebased commit.
 
-The workflow needs `contents: write`, `pull-requests: write`, and
-`actions/checkout` with `fetch-depth: 0`.
+The same-repo workflow, `examples/github-actions/agit-context.yml`, runs on
+`pull_request`. It needs `contents: write`, `pull-requests: write`, and
+`actions/checkout` with `fetch-depth: 0`. It skips PRs from forks.
+
+### Fork pull requests
+
+On `pull_request`, a fork PR gets a read-only token, and the contributor's
+notes live in their fork. They publish the notes with `agit push` to the
+fork. `examples/github-actions/agit-context-fork.yml` handles these PRs on
+`pull_request_target`, which runs with a token that can write, even for a
+fork. GitHub's guidance for this event is to
+[never check out, build, or run code from the PR](https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#pull_request_target).
+See also GitHub Security Lab's article
+[Preventing pwn requests](https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/).
+The workflow is built around that:
+
+- **It checks out only the base repository.** It uses `actions/checkout`
+  with no `ref:`. The PR's commits come from the base repository's
+  `refs/pull/<n>/head`.
+- **The fork's notes are fetched as data.** Only `refs/notes/agit` is
+  fetched, over https only (`protocol.allow=never`), with fsck checks on,
+  and with the base repository's token removed from the request. The notes
+  land in `refs/notes/remotes/agit-fork/agit`. agit reads that ref for
+  commits that have no local note. `carry --push` pushes only
+  `refs/notes/agit`, so the fork's other notes never reach the base
+  repository.
+- **Only agit runs.** It comes from npm at a pinned version, never from the
+  PR. Payload values reach shell steps only through `env:`.
+- **Each job gets the least privilege it needs.** The summary job has
+  `contents: read` and `pull-requests: write`. Only the carry job can push.
+- **Note text is treated as hostile.** The summary redacts common secret
+  patterns. It also escapes every note string and commit subject, so the text
+  can't @mention anyone, reference issues (`#123`, `GH-123`), add links,
+  images, autolinked URLs, HTML, or math, or break out of the table, code
+  spans, or `<details>` block. Bidirectional-override characters are removed.
+
+Carrying a fork's notes after the merge is off by default. Set the repository
+variable `AGIT_CARRY_FORKS` to `true` to turn it on. The workflow mechanics
+are just as safe, but the content is the fork owner's. Notes aren't part of
+the reviewed diff, and the fork owner can rewrite them after review and up
+to the merge. A notes-only push triggers no PR event, so the comment can
+show older notes than the ones carried. Carried notes reach your team's
+agents through `agit checkout`, `agit why`, and MCP `get_history`.
 
 ## Sync
 

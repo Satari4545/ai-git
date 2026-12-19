@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // `agit context summary` renders the context of a commit range (a PR) for
@@ -310,19 +312,82 @@ func writeMarkdownList(b *strings.Builder, title, note string, items []string) {
 	b.WriteString("\n")
 }
 
-// mdInline makes agent-written text inert inside a list item or table
-// cell: one line, no table breaks, no raw HTML (which could also forge the
-// marker), and no @mentions that would ping people from a bot comment.
-var mdInlineReplacer = strings.NewReplacer(
-	"|", `\|`,
-	"`", "\\`",
-	"<", "&lt;",
-	">", "&gt;",
-	"@", "@&#8203;",
-)
+// zwsp is a zero-width space, written as an entity so it is visible in the
+// raw Markdown. GitHub does not link a mention or reference it splits.
+const zwsp = "&#8203;"
 
+// mdInline makes untrusted text inert inside a list item or table cell.
+// Note fields and commit subjects are written by whoever made the commits,
+// which for a fork PR is anyone, and the comment is posted by a bot:
+//
+//   - One line: whitespace runs collapse to a single space, and control and
+//     bidirectional-override characters are dropped.
+//   - No structure: \ ` | [ ] $ are backslash-escaped, so the text cannot
+//     end a table cell or code span, open a link, image, or math span, or
+//     cancel one of these escapes with a backslash of its own.
+//   - No HTML: < > & become entities, so the text cannot open a tag, close
+//     the <details> block, forge the bot marker, or spell @, <, or # as an
+//     entity that GitHub would decode before linking.
+//   - No notifications or cross-references: a zero-width space follows @
+//     (user and team mentions), # before a letter or digit and the GH of
+//     GH- (issue references), a URL scheme's colon, and www (autolinks).
 func mdInline(s string) string {
-	return mdInlineReplacer.Replace(strings.Join(strings.Fields(s), " "))
+	// Drop invisible characters first, so the checks below see the text as
+	// it will read: "#\u202e1" must still count as "#1".
+	s = strings.Map(func(r rune) rune {
+		if isBidiControl(r) || (unicode.IsControl(r) && !unicode.IsSpace(r)) {
+			return -1
+		}
+		return r
+	}, s)
+	s = strings.Join(strings.Fields(s), " ")
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		rest := s[i+size:]
+		switch {
+		case strings.ContainsRune("\\`|[]$", r):
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r == '<':
+			b.WriteString("&lt;")
+		case r == '>':
+			b.WriteString("&gt;")
+		case r == '&':
+			b.WriteString("&amp;")
+		case r == '@':
+			b.WriteString("@" + zwsp)
+		case r == '#' && startsAlnum(rest):
+			b.WriteString("#" + zwsp)
+		case r == ':' && strings.HasPrefix(rest, "//"):
+			b.WriteString(":" + zwsp)
+		case (r == 'G' || r == 'g') && len(rest) >= 2 && (rest[0] == 'H' || rest[0] == 'h') && rest[1] == '-':
+			b.WriteString(s[i:i+2] + zwsp + "-")
+			i += 3
+			continue
+		case (r == 'W' || r == 'w') && len(s)-i >= 4 && strings.EqualFold(s[i:i+4], "www."):
+			b.WriteString(s[i:i+3] + zwsp + ".")
+			i += 4
+			continue
+		default:
+			b.WriteRune(r)
+		}
+		i += size
+	}
+	return b.String()
+}
+
+func startsAlnum(s string) bool {
+	r, _ := utf8.DecodeRuneInString(s)
+	return unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// isBidiControl reports the Unicode bidirectional formatting characters,
+// which can make text display in a different order than it reads.
+func isBidiControl(r rune) bool {
+	return r == '\u061c' || r == '\u200e' || r == '\u200f' ||
+		(r >= '\u202a' && r <= '\u202e') || (r >= '\u2066' && r <= '\u2069')
 }
 
 func plural(n int, noun string) string {

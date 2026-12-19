@@ -1,0 +1,113 @@
+# ai-git context for pull requests from forks.
+#
+# Copy this file to .github/workflows/agit-context-fork.yml next to
+# agit-context.yml. That workflow handles PRs from branches of this
+# repository; this one handles PRs from forks, which it cannot: on
+# pull_request a fork PR gets a read-only token, and the contributor's
+# notes live in their fork (they publish them with `agit push` to it).
+#
+# What it does
+# - On opened/synchronize/reopened: fetches the fork's refs/notes/agit and
+#   posts (and keeps updating) the same context-summary comment as for
+#   same-repo PRs. The comment reflects the fork's notes as of the last push
+#   to the PR branch; a notes-only push to the fork triggers no event.
+# - On merge: carrying the fork's notes onto the base branch is OFF unless
+#   you set the repository variable AGIT_CARRY_FORKS to "true". Read the
+#   carry section below before you turn it on.
+#
+# SECURITY: why pull_request_target, and the rules this file must keep
+#
+# pull_request_target runs this workflow as committed on the default branch,
+# with a token that can write to this repository, even for a PR from a
+# fork. That is what lets it comment, and it is also why it is dangerous:
+# GitHub's guidance is to never check out, build, or run code from the PR
+# under this event ("pwn requests"):
+#   https://docs.github.com/en/actions/writing-workflows/choosing-when-your-workflow-runs/events-that-trigger-workflows#pull_request_target
+#   https://securitylab.github.com/resources/github-actions-preventing-pwn-requests/
+# This workflow stays safe only while all of these hold. Keep them if you
+# edit it:
+# - actions/checkout has no `ref:`, so it checks out this repository's
+#   default branch, never the PR head. Do not add `ref:
+#   ${{ github.event.pull_request.head.sha }}` or any build, install, or
+#   test step: this workflow must never run a file from the PR.
+# - The only program that runs is agit, installed from npm at a pinned
+#   version (not from the PR, and not `latest`), plus git and the action's
+#   own script. The PR's commits (refs/pull/<n>/head) and the fork's notes
+#   ref are fetched as data and only read; nothing is checked out from them.
+#   The fork fetch is https-only, fsck-checked, and sends no token.
+# - Everything from the PR (commit messages, note text, branch names) is
+#   untrusted. It reaches shell steps only through env:, never through
+#   ${{ }} inside a script. In the comment, agit redacts common secret
+#   patterns and escapes note text so it cannot @mention anyone, reference
+#   issues, add links, images, or HTML, or break out of the comment's
+#   table, code spans, or <details> block.
+# - Each job gets only the permissions it needs; the summary job cannot
+#   push.
+# - Pin `uses:` to a release tag or commit SHA, not a moving branch.
+#
+# Carrying fork notes (AGIT_CARRY_FORKS=true)
+# Merging a fork PR does not merge the fork's notes. Carrying copies them
+# onto the merged commit(s) in this repository's refs/notes/agit, where
+# `agit checkout`, `agit why`, and MCP get_history hand them to your team's
+# agents. The workflow mechanics are as safe as the summary (no PR code
+# runs), but the content is the fork owner's: notes are not part of the
+# reviewed diff, and the fork owner can rewrite them after review and right
+# up to the merge. Enable it only if you accept contributor-written context
+# on your base branch; the comment shows what was there at the last push.
+
+name: ai-git context (forks)
+
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, closed]
+
+permissions: {}
+
+concurrency:
+  group: agit-context-fork-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event.action != 'closed' }}
+
+jobs:
+  summary:
+    if: >-
+      github.event.action != 'closed' &&
+      github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read # fetch the PR's commits and the notes
+      pull-requests: write # create/update the context summary comment
+    steps:
+      # Base repository only. Never add `ref:` here (see SECURITY above).
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the summary walks the PR's commits
+
+      # Pin to a release tag or commit SHA instead of main.
+      - uses: Satari4545/ai-git/.github/actions/agit-context@main
+        with:
+          agit-version: 0.3.0 # pinned on purpose; never `latest` here
+          carry: "false"
+
+  carry:
+    if: >-
+      github.event.action == 'closed' &&
+      github.event.pull_request.merged &&
+      github.event.pull_request.head.repo.full_name != github.repository &&
+      vars.AGIT_CARRY_FORKS == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # push refs/notes/agit
+    steps:
+      # Base repository only. Never add `ref:` here (see SECURITY above).
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # carry walks the PR's commits and the merged ones
+
+      # Pin to a release tag or commit SHA instead of main.
+      - uses: Satari4545/ai-git/.github/actions/agit-context@main
+        with:
+          agit-version: 0.3.0 # pinned on purpose; never `latest` here
+          comment: "false"
+          carry-forks: "true"

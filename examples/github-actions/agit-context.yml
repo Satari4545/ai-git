@@ -7,15 +7,24 @@
 #   intents, decisions, risks, next steps, and commits without context or
 #   whose notes were never pushed.
 # - When the PR is merged by squash or rebase, GitHub creates new commits
-#   that the original context notes do not follow. The action carries the
-#   PR's notes onto the merge commit and pushes refs/notes/agit, so
-#   `agit context log`, `agit checkout`, and MCP get_history keep working on
-#   the base branch. Plain merge commits need nothing: their history keeps
-#   the original commits and notes.
+#   that the original context notes do not follow. The action runs
+#   `agit context carry --merged <merge_commit_sha> --push`, which reads the
+#   commit graph to tell the merge methods apart (the event payload does
+#   not say which was used) and pushes refs/notes/agit, so
+#   `agit context log`, `agit why`, `agit checkout`, and MCP get_history
+#   keep working on the base branch:
+#     - merge commit: the history keeps the original commits and notes;
+#       nothing to do.
+#     - squash: the one new commit gets one combined note.
+#     - rebase: merge_commit_sha is the last of N new commits; each gets
+#       its original commit's note (matched by patch-id, then by author,
+#       author date, and subject). A commit the rebase dropped folds onto
+#       the last one. If the rebased range cannot be verified, it falls
+#       back to one combined note on merge_commit_sha.
 #
 # Contributors push context with `agit push` (or `git push origin
-# refs/notes/agit`). Fork PRs get no comment and no carry: their token is
-# read-only and their notes live in the fork.
+# refs/notes/agit`). PRs from forks are skipped here (read-only token, and
+# the notes live in the fork); add agit-context-fork.yml for those.
 
 name: ai-git context
 
@@ -33,7 +42,10 @@ concurrency:
 
 jobs:
   agit-context:
-    if: github.event.action != 'closed' || github.event.pull_request.merged
+    # Fork PRs are handled by agit-context-fork.yml.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'closed' || github.event.pull_request.merged)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

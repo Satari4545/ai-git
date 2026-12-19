@@ -198,7 +198,11 @@ Share and merge:
                                 Fetch refs, then agit notes from the same remotes.
   agit pull [git pull args...]  Pull, then fetch agit notes from the same remotes.
   agit context carry <base>..<head> --onto <commit> [--dry-run] [--push <remote>]
-                                Copy a range's notes onto a squash/rebase merge commit.
+                                Copy a range's notes onto a squash merge commit.
+  agit context carry <base>..<head> --onto-range <newbase>..<newhead> [--dry-run] [--push <remote>]
+                                Give each rebased commit its original commit's note.
+  agit context carry <base>..<head> --merged <commit> [--dry-run] [--push <remote>]
+                                Detect merge, squash, or rebase merge and carry accordingly.
   agit context summary <base>..<head> [--markdown|--json]
                                 Summarize a range's context (e.g. a PR).
 
