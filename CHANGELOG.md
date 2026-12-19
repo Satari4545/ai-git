@@ -138,6 +138,49 @@
   expects `agit vX.Y.Z`, which is what release builds print. A test keeps
   the installer, both release builders, and the formula on the same asset
   names.
+- File names with non-ASCII characters were stored as git's C-quoted
+  escapes (`"src/\303\274.go"`, quotes included) in `logicState` and the
+  MCP resources, so `agit why`, `agit context log` and `get_history`
+  showed agents names that don't exist. agit now records the real names.
+- `.agit/state/` was resolved against the working directory, so an MCP
+  client started in a subdirectory (Claude Code or Codex launched in
+  `web/app`) recorded context where the post-commit hook never looked, and
+  plain `git commit` silently dropped it. All local state now lives at the
+  work tree root.
+- The MCP server follows the spec it advertises (2024-11-05 through
+  2025-06-18): it answers `ping`, echoes the client's `protocolVersion`
+  when supported, reports an unknown tool as -32602 naming the tool, and
+  reports failures while running a tool as a result with `isError`, which
+  the model can read, instead of a JSON-RPC error.
+- The MCP server answers valid JSON that isn't a request object (an array,
+  a scalar, `null`, no `method`, a null or non-scalar `id`) with -32600
+  (invalid request) instead of -32700, which now means invalid JSON only.
+  Blank lines get no answer, and request ids round-trip exactly.
+- `get_git_state` reported `head: "HEAD"` in a repo with no commits and a
+  `remoteHead` for branches never pushed, and `record_context` stored
+  `baseCommit: "HEAD"` before the first commit. Unresolved revisions are
+  now empty. `get_git_state` and `agit context status` also printed the
+  origin URL verbatim, leaking credentials embedded in it
+  (`https://user:token@host`); it is now redacted.
+- The Claude Code `SessionStart` hook printed the whole restored note,
+  `logicState` included, as JSON: about 22,600 characters for a context
+  at agit's own limits, over Claude Code's 10,000-character hook cap,
+  past which Claude sees only a file path and a short preview. The hook
+  and `.agit/state/claude-code-feed.md` now carry a compact Markdown
+  summary (commit, branch, subject, agent, intent, decisions, risks, next
+  steps, files, folded contexts), capped at 8,000 characters with a
+  pointer to MCP `get_context` for the rest.
+- `agit commit` with a provider whose CLI isn't installed (a bridge
+  without its agent CLI, or a command the shell can't find) now commits
+  with fresh, unused context the agent recorded through MCP, with a
+  one-line warning. With no such context it fails as before. Other
+  provider failures (errors, timeouts, bad output) still fail the commit.
+- MCP `get_context`, `agit mcp get-context` and the checkout feed redact
+  the restored note on the way out, whatever `agit.redact` says, because
+  the note may be a teammate's written without redaction or by an older
+  agit. The JSON shape is unchanged, and the stored note is untouched.
+- `package.json` declares the license as the SPDX id `AGPL-3.0-only`
+  instead of the deprecated `AGPL-3.0`.
 
 ### Docs and help
 
@@ -146,6 +189,16 @@
   and `agit why`.
 - New `docs/` (command reference, internals, privacy), plus
   `CONTRIBUTING.md` and `RELEASING.md`.
+
+### Tests
+
+- New end-to-end suite (`e2e/`) that builds `agit` once and drives it as
+  users and MCP clients do, over argv and stdio, with local bare remotes,
+  sandboxed homes and fake agent CLIs (no real agents, no network). It
+  covers onboarding, an MCP client session against every tool, a
+  two-user handoff through push/fetch/checkout, squash and rebase carry,
+  edge cases (empty repo, detached HEAD, unicode paths, size caps,
+  redaction, subdirectories), and the Claude Code hook.
 
 ## v0.2.0 (2026-10-02)
 
