@@ -209,6 +209,9 @@ func SaveAgentContext(ctx *AgentContext) error {
 	if err := os.MkdirAll(filepath.Join(".agit", "state"), 0755); err != nil {
 		return err
 	}
+	// Best effort: agents that record context without ever running
+	// `agit init` must not leave .agit/state stageable by `git add .`.
+	_, _ = ensureAgitStateIgnored()
 
 	raw, err := json.MarshalIndent(ctx, "", "  ")
 	if err != nil {
