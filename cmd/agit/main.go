@@ -12,6 +12,8 @@ import (
 var version = "dev"
 
 func main() {
+	agit.SetVersion(version)
+
 	if len(os.Args) < 2 {
 		printHelp()
 		os.Exit(0)

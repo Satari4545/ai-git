@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -63,19 +64,48 @@ func BridgeNames() []string {
 	return names
 }
 
+// ErrNoBridgeConfigured is returned by ActiveBridge when the repo has not
+// selected an agent bridge.
+var ErrNoBridgeConfigured = errors.New("no agent bridge configured; run 'agit bridge <agent> install' (see 'agit bridge list')")
+
 // ActiveBridge returns the bridge selected by `git config agit.bridge`.
-// It defaults to codex, preserving the behavior from before the registry.
+// There is no implicit default: running an agent CLI is a model call the
+// user may pay for, so it only happens once they picked a bridge. For
+// repos set up before agit.bridge existed, the bridge is inferred from an
+// agit.contextCommand that a bridge install wrote.
 func ActiveBridge() (AgentBridge, error) {
 	name, _ := gitwrap.OutputQuiet("config", "--get", "agit.bridge")
 	name = strings.TrimSpace(name)
 	if name == "" {
-		name = "codex"
+		name = bridgeFromContextCommand()
+		if name == "" {
+			return nil, ErrNoBridgeConfigured
+		}
 	}
 	b, err := GetBridge(name)
 	if err != nil {
 		return nil, fmt.Errorf("invalid agit.bridge %q: %w", name, err)
 	}
 	return b, nil
+}
+
+// bridgeFromContextCommand returns the bridge whose install wrote the
+// current agit.contextCommand ("agit bridge <name> provider"), or "" when
+// the command is anything else.
+func bridgeFromContextCommand() string {
+	command, _ := gitwrap.OutputQuiet("config", "--get", "agit.contextCommand")
+	name, ok := strings.CutPrefix(strings.TrimSpace(command), "agit bridge ")
+	if !ok {
+		return ""
+	}
+	name, ok = strings.CutSuffix(name, " provider")
+	if !ok {
+		return ""
+	}
+	if _, registered := bridgeRegistry[name]; !registered {
+		return ""
+	}
+	return name
 }
 
 var bridgeExecutables = map[string]func() string{}

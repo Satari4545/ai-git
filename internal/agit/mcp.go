@@ -46,6 +46,18 @@ func negotiateProtocolVersion(params json.RawMessage) string {
 	return mcpProtocolVersions[0]
 }
 
+// buildVersion is the agit release this binary reports, e.g. in the MCP
+// serverInfo. main sets it from its -ldflags version via SetVersion.
+var buildVersion = "dev"
+
+// SetVersion records the build version for the places that report it.
+// An empty value keeps the "dev" default.
+func SetVersion(v string) {
+	if v != "" {
+		buildVersion = v
+	}
+}
+
 func MCPServe() error {
 	return serveMCP(os.Stdin, os.Stdout)
 }
@@ -78,7 +90,7 @@ func serveMCP(r io.Reader, w io.Writer) error {
 				},
 				"serverInfo": map[string]any{
 					"name":    "agit",
-					"version": "0.1.0",
+					"version": buildVersion,
 				},
 			})
 

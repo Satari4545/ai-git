@@ -1,6 +1,7 @@
 package agit
 
 import (
+	"errors"
 	"io"
 	"os"
 	"strings"
@@ -216,15 +217,54 @@ func TestNormalizeProviderContext(t *testing.T) {
 	}
 }
 
-func TestActiveBridgeDefaultsToCodex(t *testing.T) {
+// An unset agit.bridge must not fall back to any agent: running one is a
+// model call the user may pay for.
+func TestActiveBridgeUnsetHasNoDefault(t *testing.T) {
 	testutil.InitRepo(t)
 
 	b, err := ActiveBridge()
-	if err != nil {
-		t.Fatalf("ActiveBridge failed: %v", err)
+	if !errors.Is(err, ErrNoBridgeConfigured) {
+		t.Fatalf("ActiveBridge() = (%v, %v), want ErrNoBridgeConfigured", b, err)
 	}
-	if b.Name() != "codex" {
-		t.Errorf("default bridge = %q, want codex", b.Name())
+	if !strings.Contains(err.Error(), "agit bridge <agent> install") {
+		t.Errorf("error %q lacks the install hint", err)
+	}
+}
+
+// Repos set up by a bridge install before agit.bridge existed only have
+// the provider command; the bridge is inferred from it, and only from it.
+func TestActiveBridgeInfersFromBridgeContextCommand(t *testing.T) {
+	dir := testutil.InitRepo(t)
+
+	for _, name := range BridgeNames() {
+		testutil.RunGit(t, dir, "config", "agit.contextCommand", "agit bridge "+name+" provider")
+		b, err := ActiveBridge()
+		if err != nil {
+			t.Fatalf("contextCommand for %s: ActiveBridge failed: %v", name, err)
+		}
+		if b.Name() != name {
+			t.Errorf("contextCommand for %s: bridge = %q", name, b.Name())
+		}
+	}
+
+	for _, command := range []string{
+		"my-provider --json",
+		"agit bridge no-such-agent provider",
+		"agit bridge codex provider --extra",
+		"agit bridge codex feed",
+		"codex exec resume --last",
+	} {
+		testutil.RunGit(t, dir, "config", "agit.contextCommand", command)
+		if b, err := ActiveBridge(); !errors.Is(err, ErrNoBridgeConfigured) {
+			t.Errorf("contextCommand %q: ActiveBridge() = (%v, %v), want ErrNoBridgeConfigured", command, b, err)
+		}
+	}
+
+	// An explicit agit.bridge always wins over the inference.
+	testutil.RunGit(t, dir, "config", "agit.contextCommand", "agit bridge codex provider")
+	testutil.RunGit(t, dir, "config", "agit.bridge", "gemini")
+	if b, err := ActiveBridge(); err != nil || b.Name() != "gemini" {
+		t.Errorf("ActiveBridge() = (%v, %v), want gemini", b, err)
 	}
 }
 
@@ -258,7 +298,7 @@ func TestFeedCheckoutContextOrWarnUsesActiveBridge(t *testing.T) {
 		t.Fatalf("RestoreHEADContext failed: %v", err)
 	}
 
-	feedCheckoutContextOrWarn()
+	feedCheckoutContextOrWarn(false)
 
 	args := readCodexStubArgs(t, stubArgs)
 	if !strings.Contains(args, head) {

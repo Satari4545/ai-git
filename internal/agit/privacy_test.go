@@ -8,6 +8,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/Satari4545/ai-git/internal/state"
 	"github.com/Satari4545/ai-git/internal/testutil"
 )
 
@@ -358,5 +359,80 @@ func TestSanitizeAgentContextEndToEnd(t *testing.T) {
 	}
 	if utf8.RuneCountInString(ctx.ActualDelta) > maxDeltaRunes {
 		t.Error("delta not truncated by sanitizeAgentContext")
+	}
+}
+
+func testLogicDelta() *state.LogicDelta {
+	return &state.LogicDelta{
+		MCP: state.MCPContext{
+			SystemPrompt: "use sk-abcdefghijklmnopqrstuvwxyz123456 for calls",
+			Resources:    []state.MCPResource{{URI: "file://token=abc.go", Name: "token=abc.go"}},
+		},
+		AgentThinking: state.AgentThinking{IntentSummary: "rotate password=hunter2"},
+		CodeReality: state.CodeReality{
+			ActiveFiles: []string{"token=abc.go"},
+			GitStatus:   "M  app.go\n?? leaked ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+			DiffStat:    "app.go | 2 +- AKIAABCDEFGHIJKLMNOP",
+		},
+	}
+}
+
+func TestSanitizeLogicDeltaRedactsAndCaps(t *testing.T) {
+	testutil.InitRepo(t)
+
+	delta := testLogicDelta()
+	delta.CodeReality.GitStatus += "\n" + strings.Repeat("?? untracked-file.txt\n", 1000)
+	delta.CodeReality.DiffStat += "\n" + strings.Repeat("x", maxDiffStatRunes*2)
+	delta.MCP.SystemPrompt += strings.Repeat("p", maxSystemPromptRunes*2)
+	delta.AgentThinking.IntentSummary += " " + strings.Repeat("i", maxIntentRunes*2)
+	sanitizeLogicDelta(delta)
+
+	raw, err := json.Marshal(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, secret := range []string{"sk-abcdefghijklmnopqrstuvwxyz123456", "hunter2", "ghp_abcdefghijklmnopqrstuvwxyz0123456789", "AKIAABCDEFGHIJKLMNOP"} {
+		if strings.Contains(string(raw), secret) {
+			t.Errorf("logic delta leaks %q", secret)
+		}
+	}
+	for name, tc := range map[string]struct {
+		value string
+		max   int
+	}{
+		"systemPrompt":  {delta.MCP.SystemPrompt, maxSystemPromptRunes},
+		"intentSummary": {delta.AgentThinking.IntentSummary, maxIntentRunes},
+		"gitStatus":     {delta.CodeReality.GitStatus, maxGitStatusRunes},
+		"diffStat":      {delta.CodeReality.DiffStat, maxDiffStatRunes},
+	} {
+		if n := utf8.RuneCountInString(tc.value); n > tc.max {
+			t.Errorf("%s has %d runes, want <= %d", name, n, tc.max)
+		}
+		if !strings.Contains(tc.value, redactToken) {
+			t.Errorf("%s lost its [REDACTED] marker: %q", name, truncateLine(tc.value, 80))
+		}
+	}
+	// File paths are lookup keys (agit why), never rewritten.
+	if delta.CodeReality.ActiveFiles[0] != "token=abc.go" || delta.MCP.Resources[0].Name != "token=abc.go" {
+		t.Errorf("file paths were rewritten: %v / %+v", delta.CodeReality.ActiveFiles, delta.MCP.Resources)
+	}
+}
+
+func TestSanitizeLogicDeltaRespectsRedactionOff(t *testing.T) {
+	dir := testutil.InitRepo(t)
+	testutil.RunGit(t, dir, "config", "agit.redact", "false")
+
+	delta := testLogicDelta()
+	delta.CodeReality.GitStatus += strings.Repeat("y", maxGitStatusRunes*2)
+	sanitizeLogicDelta(delta)
+
+	if !strings.Contains(delta.AgentThinking.IntentSummary, "hunter2") {
+		t.Errorf("redaction off must keep the intent as written, got %q", delta.AgentThinking.IntentSummary)
+	}
+	if !strings.Contains(delta.MCP.SystemPrompt, "sk-abcdefghijklmnopqrstuvwxyz123456") {
+		t.Errorf("redaction off must keep the system prompt as written, got %q", delta.MCP.SystemPrompt)
+	}
+	if n := utf8.RuneCountInString(delta.CodeReality.GitStatus); n > maxGitStatusRunes {
+		t.Errorf("size caps stay on with redaction off: gitStatus has %d runes", n)
 	}
 }

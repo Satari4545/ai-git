@@ -84,7 +84,7 @@ func Commit(args []string) error {
 		fmt.Println("agit: capturing staged Git state")
 	}
 
-	_, contextID, rawState, err := state.Capture(intent)
+	_, contextID, rawState, err := state.Capture(intent, sanitizeLogicDelta)
 	if err != nil {
 		return err
 	}

@@ -108,6 +108,37 @@
   `%`, `^` and `|` were not escaped. Agent arguments no longer pass through
   `cmd.exe` at all, except plain ones as described above.
 
+- No implicit agent bridge. With `agit.bridge` unset, agit no longer falls
+  back to Codex, so `agit checkout` never runs `codex exec resume` (a model
+  call) for a user who has Codex installed but never configured agit. The
+  checkout feed only runs after `agit bridge <agent> install`. Repos whose
+  `agit.contextCommand` was written by a bridge install
+  (`agit bridge <agent> provider`) keep working: the bridge is inferred from
+  it. `agit checkout --feed-context` without a bridge prints the install
+  hint; `agit doctor` reports no bridge as WARN (not FAIL) and SKIPs the
+  per-bridge checks.
+- The note's `logicState` now gets the same secret redaction as
+  `agentContext` (respecting `agit config redact on|off`) and size caps:
+  intent 500 runes, `AGIT_SYSTEM_PROMPT` 2000, `git status --short` and the
+  diffstat 4000 each. This covers `agit commit` and the post-commit hook. It
+  runs before the context ID is hashed, so the `Agit-Context-ID` trailer
+  still matches the stored note. The JSON shape is unchanged, and file paths
+  are never rewritten.
+- The MCP server's `serverInfo.version` reports the build version (the same
+  value as `agit --version`) instead of a hardcoded `0.1.0`.
+- `scripts/build-release.ps1` builds `agit-windows-arm64.exe` (and its
+  `.sha256`), so a local release has every asset the npm installer can ask
+  for, the same set the release workflow builds. It also fails on a broken
+  `go build` and restores `GOOS`/`GOARCH` even on failure. New `-OutputDir`
+  and opt-in `-Sign` options; `-Sign` adds the cosign `.sig`/`.pem` files the
+  workflow publishes. Both builders now write `.sha256` files that name the
+  bare asset, so `sha256sum -c` works on downloaded assets.
+- The Homebrew formula template declares `license "AGPL-3.0-only"` and the
+  real homepage (https://github.com/Satari4545/ai-git). Its `brew test` now
+  expects `agit vX.Y.Z`, which is what release builds print. A test keeps
+  the installer, both release builders, and the formula on the same asset
+  names.
+
 ### Docs and help
 
 - `agit --help` groups commands by task (get started, record, read, share,

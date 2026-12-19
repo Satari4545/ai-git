@@ -3,6 +3,7 @@ package agit
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,7 +46,7 @@ func Checkout(args []string) error {
 		// checkout.json no matter the feed decision, so get_context and
 		// agent hooks keep working even when the feed is skipped.
 		if ShouldFeedCheckoutContext(feedOverride) {
-			feedCheckoutContextOrWarn()
+			feedCheckoutContextOrWarn(feedOverride == "enabled")
 		}
 	} else {
 		fmt.Println("agit: no AGIT context note found on HEAD")
@@ -75,8 +76,9 @@ func stripCheckoutAgitArgs(args []string) ([]string, string) {
 // ShouldFeedCheckoutContext decides whether the restored checkout context
 // is fed into the active agent bridge. Explicit flags win, then the
 // agit.checkoutFeed config. The prompt only appears when it was explicitly
-// configured and stdin is a terminal: auto mode never reads stdin, so
-// scripted, piped, and agent-driven checkouts cannot hang or fail on it.
+// configured, stdin is a terminal, and a bridge is configured to feed:
+// auto mode never reads stdin, so scripted, piped, and agent-driven
+// checkouts cannot hang or fail on it.
 func ShouldFeedCheckoutContext(feedOverride string) bool {
 	switch feedOverride {
 	case "enabled":
@@ -91,7 +93,15 @@ func ShouldFeedCheckoutContext(feedOverride string) bool {
 	case "disabled":
 		return false
 	case "prompt":
-		return stdinIsTTY() && promptForCheckoutFeed()
+		if !stdinIsTTY() {
+			return false
+		}
+		b, err := ActiveBridge()
+		if err != nil {
+			// No agent to feed: asking would offer a no-op.
+			return false
+		}
+		return promptForCheckoutFeed(b.DisplayName())
 	default:
 		return false
 	}
@@ -105,11 +115,7 @@ func stdinIsTTY() bool {
 	return fi.Mode()&os.ModeCharDevice != 0
 }
 
-func promptForCheckoutFeed() bool {
-	name := "your agent"
-	if b, err := ActiveBridge(); err == nil {
-		name = b.DisplayName()
-	}
+func promptForCheckoutFeed(name string) bool {
 	fmt.Printf("Feed restored AGIT context to %s? [y/N] ", name)
 
 	reader := bufio.NewReader(os.Stdin)
@@ -123,12 +129,21 @@ func promptForCheckoutFeed() bool {
 }
 
 // feedCheckoutContextOrWarn delivers the restored checkout context to the
-// configured agent bridge when one resolves. With no bridge it skips
-// silently; a failed feed is a stderr warning, never a checkout failure,
-// because the restored state remains readable via get_context regardless.
-func feedCheckoutContextOrWarn() {
+// configured agent bridge. With no bridge configured it skips silently,
+// so agit never runs an agent CLI (a model call) the user did not set up;
+// explicit is --feed-context, which gets a one-line hint instead. An
+// invalid bridge or a failed feed is a stderr warning, never a checkout
+// failure, because the restored state remains readable via get_context.
+func feedCheckoutContextOrWarn(explicit bool) {
 	b, err := ActiveBridge()
+	if errors.Is(err, ErrNoBridgeConfigured) {
+		if explicit {
+			fmt.Fprintf(os.Stderr, "agit: checkout context not fed: %v\n", err)
+		}
+		return
+	}
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "agit: warning: could not feed checkout context: %v\n", err)
 		return
 	}
 	if err := feedViaBridge(b); err != nil {

@@ -269,3 +269,53 @@ func TestCommitAttachesTrailerAndNote(t *testing.T) {
 		t.Errorf("note intent = %q, want %q", delta.AgentThinking.IntentSummary, "ship feature")
 	}
 }
+
+// The logicState is part of the note, so it gets the same redaction as
+// agentContext, and the trailer still matches the stored (redacted) note.
+func TestCommitRedactsLogicState(t *testing.T) {
+	t.Setenv("AGIT_CONTEXT_COMMAND", "")
+	secret := "sk-abcdefghijklmnopqrstuvwxyz123456"
+	t.Setenv("AGIT_SYSTEM_PROMPT", "agent key "+secret)
+
+	dir := testutil.InitRepo(t)
+	testutil.StageFile(t, dir, "feat.go", "package feat\n")
+
+	if err := Commit([]string{"--quiet", "--allow-missing-context", "--intent", "rotate password=hunter2", "-m", "rotate credentials"}); err != nil {
+		t.Fatalf("Commit failed: %v", err)
+	}
+
+	head := strings.TrimSpace(testutil.RunGit(t, dir, "rev-parse", "HEAD"))
+	noteRaw := testutil.RunGit(t, dir, "notes", "--ref=agit", "show", head)
+	for _, leaked := range []string{secret, "hunter2"} {
+		if strings.Contains(noteRaw, leaked) {
+			t.Errorf("note leaks %q:\n%s", leaked, noteRaw)
+		}
+	}
+
+	var note struct {
+		ContextID  string          `json:"contextID"`
+		LogicState json.RawMessage `json:"logicState"`
+	}
+	if err := json.Unmarshal([]byte(noteRaw), &note); err != nil {
+		t.Fatalf("note on HEAD is not valid JSON: %v", err)
+	}
+	var delta state.LogicDelta
+	if err := json.Unmarshal(note.LogicState, &delta); err != nil {
+		t.Fatalf("note logicState is not a valid logic delta: %v", err)
+	}
+	if !strings.Contains(delta.AgentThinking.IntentSummary, redactToken) || !strings.Contains(delta.MCP.SystemPrompt, redactToken) {
+		t.Errorf("logicState not redacted: intent %q, systemPrompt %q", delta.AgentThinking.IntentSummary, delta.MCP.SystemPrompt)
+	}
+	raw, err := json.Marshal(&delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	want := "ctx_sha256:" + hex.EncodeToString(sum[:])
+	if note.ContextID != want {
+		t.Errorf("note contextID %q != sha256 of the redacted logicState (%q)", note.ContextID, want)
+	}
+	if msg := testutil.RunGit(t, dir, "log", "-1", "--format=%B"); !strings.Contains(msg, "Agit-Context-ID: "+want) {
+		t.Errorf("commit trailer does not carry the redacted logicState's ID %s:\n%s", want, msg)
+	}
+}
