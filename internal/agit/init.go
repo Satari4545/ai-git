@@ -29,6 +29,12 @@ func Init() error {
 		return err
 	}
 
+	if changed, err := ensureAgitStateIgnored(); err != nil {
+		return err
+	} else if changed {
+		fmt.Println("agit: added .agit/ to .git/info/exclude so local agent state is never committed")
+	}
+
 	printQuickstart()
 	return nil
 }

@@ -62,6 +62,10 @@
 
 ### Fixes
 
+- `agit init` (and the first `record_context` in a repo) adds `.agit/` to
+  `.git/info/exclude`, so `git add .` can no longer commit agit's local agent
+  state. A `.gitignore` rule that already covers it is respected, and the
+  tracked `.gitignore` is never modified.
 - `agit commit` parses clustered short options as git does (`-am "msg"`,
   `-sm msg`, `-amsg`, `-sF file`). It no longer appends the agent's suggested
   message as a second paragraph to a message given that way. It also no
