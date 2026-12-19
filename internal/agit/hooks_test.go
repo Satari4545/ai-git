@@ -463,6 +463,28 @@ func TestPostCommitHookAttachesFreshContextOnce(t *testing.T) {
 	}
 }
 
+func TestPostCommitHookRedactsLogicState(t *testing.T) {
+	secret := "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+	t.Setenv("AGIT_SYSTEM_PROMPT", "token "+secret)
+	dir := testutil.InitRepo(t)
+	recordTestContext(t, "hook intent")
+	head := commitPlain(t, dir, "feat.go", "package feat\n", "plain commit")
+
+	captureStdout(t, HookPostCommit)
+
+	note, ok := readNote(t, dir, head)
+	if !ok {
+		t.Fatal("no note attached to HEAD")
+	}
+	if strings.Contains(string(note.LogicState), secret) {
+		t.Errorf("hook logicState leaks the system prompt secret:\n%s", note.LogicState)
+	}
+	delta := assertLogicStateMatchesID(t, note)
+	if !strings.Contains(delta.MCP.SystemPrompt, redactToken) {
+		t.Errorf("systemPrompt = %q, want it redacted", delta.MCP.SystemPrompt)
+	}
+}
+
 func TestPostCommitHookSkips(t *testing.T) {
 	t.Run("no context", func(t *testing.T) {
 		dir := testutil.InitRepo(t)

@@ -79,6 +79,13 @@
   it. `agit checkout --feed-context` without a bridge prints the install
   hint; `agit doctor` reports no bridge as WARN (not FAIL) and SKIPs the
   per-bridge checks.
+- The note's `logicState` now gets the same secret redaction as
+  `agentContext` (respecting `agit config redact on|off`) and size caps:
+  intent 500 runes, `AGIT_SYSTEM_PROMPT` 2000, `git status --short` and the
+  diffstat 4000 each. This covers `agit commit` and the post-commit hook. It
+  runs before the context ID is hashed, so the `Agit-Context-ID` trailer
+  still matches the stored note. The JSON shape is unchanged, and file paths
+  are never rewritten.
 
 ## v0.2.0 (2026-10-02)
 

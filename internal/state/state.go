@@ -54,12 +54,17 @@ type CodeReality struct {
 	DiffStat    string   `json:"diffStat"`
 }
 
-func Capture(intent string) (*LogicDelta, string, []byte, error) {
+// Sanitizer rewrites a captured delta (secret redaction, size caps) before
+// it is hashed and serialized, so the contextID always matches the stored
+// payload. The policy lives with the caller; state applies it in order.
+type Sanitizer func(*LogicDelta)
+
+func Capture(intent string, sanitizers ...Sanitizer) (*LogicDelta, string, []byte, error) {
 	files, _ := gitLines("diff", "--name-only", "--cached")
 	status, _ := gitText("status", "--short")
 	diffstat, _ := gitText("diff", "--cached", "--stat")
 
-	return buildDelta(intent, files, status, diffstat)
+	return buildDelta(intent, files, status, diffstat, sanitizers)
 }
 
 // CaptureCommit captures the logic delta of an existing commit instead of
@@ -68,14 +73,14 @@ func Capture(intent string) (*LogicDelta, string, []byte, error) {
 // file list and diffstat come from the commit itself (first parent for
 // merges, the full tree for a root commit). Like Capture it records file
 // names and a diffstat only, never diff content.
-func CaptureCommit(intent string, rev string) (*LogicDelta, string, []byte, error) {
+func CaptureCommit(intent string, rev string, sanitizers ...Sanitizer) (*LogicDelta, string, []byte, error) {
 	base := commitDiffBase(rev)
 	files, _ := gitLines(append(append([]string{}, base...), "--name-only")...)
 	diffstat, _ := gitText(append(append([]string{}, base...), "--stat")...)
 	// --no-optional-locks: never contend for the index lock from a hook.
 	status, _ := gitText("--no-optional-locks", "status", "--short")
 
-	return buildDelta(intent, files, status, diffstat)
+	return buildDelta(intent, files, status, diffstat, sanitizers)
 }
 
 // commitDiffBase returns the diff-tree invocation comparing rev with its
@@ -89,7 +94,7 @@ func commitDiffBase(rev string) []string {
 	return []string{"diff-tree", "--no-commit-id", "-r", "--root", rev}
 }
 
-func buildDelta(intent string, files []string, status string, diffstat string) (*LogicDelta, string, []byte, error) {
+func buildDelta(intent string, files []string, status string, diffstat string, sanitizers []Sanitizer) (*LogicDelta, string, []byte, error) {
 	prompt := os.Getenv("AGIT_SYSTEM_PROMPT")
 	if prompt == "" {
 		prompt = "unknown"
@@ -115,6 +120,10 @@ func buildDelta(intent string, files []string, status string, diffstat string) (
 			DiffStat:    diffstat,
 		},
 		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	}
+
+	for _, sanitize := range sanitizers {
+		sanitize(delta)
 	}
 
 	raw, err := json.Marshal(delta)

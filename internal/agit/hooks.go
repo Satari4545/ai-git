@@ -566,7 +566,7 @@ func runPostCommitHook() error {
 
 	// Never call the provider/bridge here: that is an LLM call, and the
 	// hook must stay fast and side-effect free beyond the note.
-	_, contextID, rawState, err := state.CaptureCommit(intent, head)
+	_, contextID, rawState, err := state.CaptureCommit(intent, head, sanitizeLogicDelta)
 	if err != nil {
 		return err
 	}

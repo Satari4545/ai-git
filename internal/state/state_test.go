@@ -126,6 +126,50 @@ func TestCaptureContextIDBindsToContent(t *testing.T) {
 	}
 }
 
+// Sanitizers must run before hashing: the contextID is what the commit
+// trailer carries, so it has to describe the payload that gets stored.
+func TestCaptureSanitizersRunBeforeHashing(t *testing.T) {
+	dir := testutil.InitRepo(t)
+	testutil.StageFile(t, dir, "a.go", "package a\n")
+
+	_, rawID, _, err := Capture("ship password=hunter2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	delta, id, pretty, err := Capture("ship password=hunter2",
+		func(d *LogicDelta) {
+			order = append(order, "first")
+			d.AgentThinking.IntentSummary = strings.ReplaceAll(d.AgentThinking.IntentSummary, "hunter2", "[REDACTED]")
+		},
+		func(d *LogicDelta) { order = append(order, "second") },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(order, ",") != "first,second" {
+		t.Errorf("sanitizers ran as %v, want in order", order)
+	}
+	if strings.Contains(string(pretty), "hunter2") {
+		t.Errorf("serialized payload still has the unsanitized value:\n%s", pretty)
+	}
+	if id == rawID {
+		t.Error("contextID did not change with the sanitized content; it was hashed before sanitizing")
+	}
+	raw, err := json.Marshal(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	if want := "ctx_sha256:" + hex.EncodeToString(sum[:]); id != want {
+		t.Errorf("contextID %q != sha256 of the sanitized payload (%q)", id, want)
+	}
+	var stored LogicDelta
+	if err := json.Unmarshal(pretty, &stored); err != nil || stored.AgentThinking.IntentSummary != delta.AgentThinking.IntentSummary {
+		t.Errorf("stored payload intent = %q (err %v), want %q", stored.AgentThinking.IntentSummary, err, delta.AgentThinking.IntentSummary)
+	}
+}
+
 func TestMapFilesToResources(t *testing.T) {
 	res := mapFilesToResources([]string{"a.go", "dir/b.go"})
 	if len(res) != 2 {
