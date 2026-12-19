@@ -316,12 +316,22 @@ func TestMCPGetHistoryDispatchInvalidN(t *testing.T) {
 
 	out := captureTestOutput(t, func() { (&mcpSession{out: os.Stdout}).handleToolCall(req) })
 
-	var resp MCPResponse
+	// A bad count is a tool execution error: a result with isError, so the
+	// model sees the message, not a JSON-RPC error.
+	var resp struct {
+		Error  *MCPError `json:"error"`
+		Result struct {
+			IsError bool `json:"isError"`
+			Content []struct {
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"result"`
+	}
 	if err := json.Unmarshal([]byte(strings.TrimSpace(out)), &resp); err != nil {
 		t.Fatalf("response is not JSON: %v", err)
 	}
-	if resp.Error == nil {
-		t.Errorf("n=0: want error response, got %+v", resp.Result)
+	if resp.Error != nil || !resp.Result.IsError || len(resp.Result.Content) != 1 || !strings.Contains(resp.Result.Content[0].Text, "positive") {
+		t.Errorf("n=0: want an isError tool result explaining the bound, got %s", out)
 	}
 }
 

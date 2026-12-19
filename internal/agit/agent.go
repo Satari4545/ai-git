@@ -206,7 +206,7 @@ func SaveAgentContext(ctx *AgentContext) error {
 	// LoadAgentContext, the git note commit.go attaches.
 	SanitizeAgentContext(ctx)
 
-	if err := os.MkdirAll(filepath.Join(".agit", "state"), 0755); err != nil {
+	if err := os.MkdirAll(agitStateDir(), 0755); err != nil {
 		return err
 	}
 	// Best effort: agents that record context without ever running
@@ -218,7 +218,7 @@ func SaveAgentContext(ctx *AgentContext) error {
 		return err
 	}
 
-	path := filepath.Join(".agit", "state", "current.json")
+	path := filepath.Join(agitStateDir(), "current.json")
 	return os.WriteFile(path, raw, 0644)
 }
 
@@ -232,7 +232,7 @@ func LoadAgentContext() (*AgentContext, bool, error) {
 // of the active context (record_context, a provider refresh) is a new,
 // unconsumed context without the writers having to know about consumption.
 func loadAgentContextWithDigest() (*AgentContext, bool, string, error) {
-	path := filepath.Join(".agit", "state", "current.json")
+	path := filepath.Join(agitStateDir(), "current.json")
 
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
@@ -291,7 +291,8 @@ func populateGitContext(ctx *AgentContext) {
 	}
 
 	if ctx.BaseCommit == "" {
-		ctx.BaseCommit, _ = gitwrap.OutputQuiet("rev-parse", "HEAD")
+		// Empty before the first commit, not the literal "HEAD".
+		ctx.BaseCommit = resolveRevQuiet("HEAD")
 	}
 }
 

@@ -3,6 +3,7 @@ package agit
 import (
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -123,26 +124,41 @@ func BuildContextStatus() (*ContextStatus, error) {
 	return status, nil
 }
 
+// BuildGitState is what get_git_state shows the agent. Unresolvable
+// revisions are left empty: plain `git rev-parse <rev>` echoes the
+// argument on failure, which reported "HEAD" in a repo with no commits and
+// "origin/<branch>" for every unpushed branch. The remote URL is redacted:
+// it can embed a token (https://user:token@host/...).
 func BuildGitState() GitState {
 	repo, _ := gitwrap.OutputQuiet("config", "--get", "remote.origin.url")
 	branch, _ := gitwrap.OutputQuiet("branch", "--show-current")
-	head, _ := gitwrap.OutputQuiet("rev-parse", "HEAD")
-	status, _ := gitwrap.OutputQuiet("status", "--short")
+	head := resolveRevQuiet("HEAD")
+	status, _ := gitwrap.OutputQuiet("-c", "core.quotePath=false", "status", "--short")
 	remoteHead := ""
 	if branch != "" {
-		remoteHead, _ = gitwrap.OutputQuiet("rev-parse", "origin/"+branch)
+		remoteHead = resolveRevQuiet("refs/remotes/origin/" + branch)
 	}
 
 	return GitState{
-		Repo:       repo,
+		Repo:       RedactString(repo),
 		Branch:     branch,
 		Head:       head,
 		Status:     status,
-		Staged:     gitLinesQuiet("diff", "--name-only", "--cached"),
-		Unstaged:   gitLinesQuiet("diff", "--name-only"),
-		Untracked:  gitLinesQuiet("ls-files", "--others", "--exclude-standard"),
+		Staged:     gitPathsQuiet("diff", "--name-only", "--cached"),
+		Unstaged:   gitPathsQuiet("diff", "--name-only"),
+		Untracked:  gitPathsQuiet("ls-files", "--others", "--exclude-standard"),
 		RemoteHead: remoteHead,
 	}
+}
+
+// resolveRevQuiet returns the commit rev names, or "" when it does not
+// resolve.
+func resolveRevQuiet(rev string) string {
+	sha, err := gitwrap.OutputQuiet("rev-parse", "--verify", "--quiet", rev+"^{commit}")
+	if err != nil {
+		return ""
+	}
+	return sha
 }
 
 func PrintGitStateJSON() error {
@@ -155,13 +171,21 @@ func PrintGitStateJSON() error {
 	return nil
 }
 
-func gitLinesQuiet(args ...string) []string {
-	out, err := gitwrap.OutputQuiet(args...)
-	if err != nil || out == "" {
-		return []string{}
+// gitPathsQuiet lists file names verbatim: -z stops git from C-quoting
+// names with non-ASCII characters ("src/\303\274.go"). args[0] is the git
+// subcommand; -z goes right after it.
+func gitPathsQuiet(args ...string) []string {
+	out, err := exec.Command("git", append([]string{args[0], "-z"}, args[1:]...)...).Output()
+	paths := []string{}
+	if err != nil {
+		return paths
 	}
-
-	return strings.Split(out, "\n")
+	for _, p := range strings.Split(string(out), "\x00") {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths
 }
 
 func fallback(value string, defaultValue string) string {

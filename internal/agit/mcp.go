@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"slices"
 )
 
 type MCPRequest struct {
@@ -24,6 +25,25 @@ type MCPResponse struct {
 type MCPError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+}
+
+// mcpProtocolVersions are the MCP revisions this server implements,
+// newest first. A tools-only server speaks all of them the same way
+// (tools/list, tools/call with text content and isError, ping).
+var mcpProtocolVersions = []string{"2025-06-18", "2025-03-26", "2024-11-05"}
+
+// negotiateProtocolVersion follows the lifecycle spec: answer with the
+// client's requested version when supported, otherwise with the latest
+// version this server supports (the client then decides whether to stay).
+func negotiateProtocolVersion(params json.RawMessage) string {
+	var p struct {
+		ProtocolVersion string `json:"protocolVersion"`
+	}
+	_ = json.Unmarshal(params, &p)
+	if slices.Contains(mcpProtocolVersions, p.ProtocolVersion) {
+		return p.ProtocolVersion
+	}
+	return mcpProtocolVersions[0]
 }
 
 func MCPServe() error {
@@ -52,7 +72,7 @@ func serveMCP(r io.Reader, w io.Writer) error {
 		switch req.Method {
 		case "initialize":
 			s.writeResult(req.ID, map[string]any{
-				"protocolVersion": "2025-06-18",
+				"protocolVersion": negotiateProtocolVersion(req.Params),
 				"capabilities": map[string]any{
 					"tools": map[string]any{},
 				},
@@ -61,6 +81,10 @@ func serveMCP(r io.Reader, w io.Writer) error {
 					"version": "0.1.0",
 				},
 			})
+
+		case "ping":
+			// The receiver MUST answer a ping with an empty result.
+			s.writeResult(req.ID, map[string]any{})
 
 		case "tools/list":
 			s.writeResult(req.ID, map[string]any{
@@ -216,7 +240,7 @@ func (s *mcpSession) handleToolCall(req MCPRequest) {
 	case "get_context_for_files":
 		s.handleGetContextForFiles(req.ID, params.Arguments)
 	default:
-		s.writeError(req.ID, -32601, "unknown tool")
+		s.writeError(req.ID, -32602, "unknown tool: "+params.Name)
 	}
 }
 
@@ -252,7 +276,7 @@ func (s *mcpSession) handleRecordContext(id any, arguments map[string]any) {
 	defer os.Unsetenv("AGIT_MCP_SILENT")
 
 	if err := AgentWrite(args); err != nil {
-		s.writeError(id, -32000, err.Error())
+		s.writeToolError(id, err.Error())
 		return
 	}
 
@@ -269,7 +293,7 @@ func (s *mcpSession) handleRecordContext(id any, arguments map[string]any) {
 func (s *mcpSession) handleGetGitState(id any) {
 	raw, err := json.MarshalIndent(BuildGitState(), "", "  ")
 	if err != nil {
-		s.writeError(id, -32000, err.Error())
+		s.writeToolError(id, err.Error())
 		return
 	}
 
@@ -279,13 +303,13 @@ func (s *mcpSession) handleGetGitState(id any) {
 func (s *mcpSession) handleGetContextStatus(id any) {
 	status, err := BuildContextStatus()
 	if err != nil {
-		s.writeError(id, -32000, err.Error())
+		s.writeToolError(id, err.Error())
 		return
 	}
 
 	raw, err := json.MarshalIndent(status, "", "  ")
 	if err != nil {
-		s.writeError(id, -32000, err.Error())
+		s.writeToolError(id, err.Error())
 		return
 	}
 
@@ -295,7 +319,7 @@ func (s *mcpSession) handleGetContextStatus(id any) {
 func (s *mcpSession) handleGetContext(id any) {
 	raw, ok, err := LoadCheckoutContextRaw()
 	if err != nil {
-		s.writeError(id, -32000, err.Error())
+		s.writeToolError(id, err.Error())
 		return
 	}
 
@@ -322,13 +346,13 @@ func (s *mcpSession) handleGetHistory(id any, arguments map[string]any) {
 
 	entries, err := GetHistory(n, branch, since)
 	if err != nil {
-		s.writeError(id, -32000, err.Error())
+		s.writeToolError(id, err.Error())
 		return
 	}
 
 	raw, err := json.MarshalIndent(entries, "", "  ")
 	if err != nil {
-		s.writeError(id, -32000, err.Error())
+		s.writeToolError(id, err.Error())
 		return
 	}
 	s.writeTextResult(id, string(raw))
@@ -342,6 +366,22 @@ func (s *mcpSession) writeTextResult(id any, text string) {
 				"text": text,
 			},
 		},
+	})
+}
+
+// writeToolError reports a failure while running a tool as a tool
+// execution error: a normal result with isError set, which clients hand to
+// the model so it can correct itself. JSON-RPC errors are reserved for
+// protocol problems (unknown tool, malformed arguments).
+func (s *mcpSession) writeToolError(id any, message string) {
+	s.writeResult(id, map[string]any{
+		"content": []map[string]any{
+			{
+				"type": "text",
+				"text": message,
+			},
+		},
+		"isError": true,
 	})
 }
 

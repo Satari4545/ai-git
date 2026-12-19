@@ -3,6 +3,8 @@ package testutil
 import (
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 )
 
@@ -45,4 +47,35 @@ func SetHome(t *testing.T, dir string) {
 			os.Unsetenv(kv[0])
 		}
 	}
+}
+
+// EnvWithHome returns env, a list of KEY=VALUE entries such as
+// os.Environ(), with the home directory and every home-derived variable
+// moved under home, as SetHome does for the test process. Use it for a
+// child process that must get its own home without t.Setenv, which
+// parallel tests cannot call.
+func EnvWithHome(env []string, home string) []string {
+	vars := homeEnv(home)
+	out := make([]string, 0, len(env)+len(vars))
+	for _, kv := range env {
+		key, _, _ := strings.Cut(kv, "=")
+		if !envKeyIn(key, vars) {
+			out = append(out, kv)
+		}
+	}
+	for _, kv := range vars {
+		if kv[1] != "" {
+			out = append(out, kv[0]+"="+kv[1])
+		}
+	}
+	return out
+}
+
+func envKeyIn(key string, vars [][2]string) bool {
+	for _, kv := range vars {
+		if key == kv[0] || (runtime.GOOS == "windows" && strings.EqualFold(key, kv[0])) {
+			return true
+		}
+	}
+	return false
 }

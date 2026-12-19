@@ -764,13 +764,13 @@ func (s *mcpSession) handleGetContextForFiles(id any, arguments map[string]any) 
 
 	report, err := BuildWhyReport(specs, maxCommits)
 	if err != nil {
-		s.writeError(id, -32000, err.Error())
+		s.writeToolError(id, err.Error())
 		return
 	}
 
 	raw, err := json.MarshalIndent(report, "", "  ")
 	if err != nil {
-		s.writeError(id, -32000, err.Error())
+		s.writeToolError(id, err.Error())
 		return
 	}
 	s.writeTextResult(id, string(raw))

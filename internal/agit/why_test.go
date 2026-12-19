@@ -540,12 +540,13 @@ func TestMCPGetContextForFilesBadArgs(t *testing.T) {
 	for i := range tooMany {
 		tooMany[i] = `"a.go"`
 	}
+	const toolError = 1
 	call := func(id int, args string) string {
 		return fmt.Sprintf(`{"jsonrpc":"2.0","id":%d,"method":"tools/call","params":{"name":"get_context_for_files","arguments":%s}}`+"\n", id, args)
 	}
 	cases := []struct {
 		args string
-		code int // 0 means success
+		code int // 0 means success, toolError an isError tool result
 	}{
 		{`{}`, -32602},
 		{`{"paths":"a.go"}`, -32602},
@@ -554,8 +555,8 @@ func TestMCPGetContextForFilesBadArgs(t *testing.T) {
 		{`{"paths":[""]}`, -32602},
 		{`{"paths":["a.go"],"maxCommits":"ten"}`, -32602},
 		{`{"paths":[` + strings.Join(tooMany, ",") + `]}`, -32602},
-		{`{"paths":["a.go"],"maxCommits":0}`, -32000},
-		{`{"paths":["a.go"],"maxCommits":-3}`, -32000},
+		{`{"paths":["a.go"],"maxCommits":0}`, toolError},
+		{`{"paths":["a.go"],"maxCommits":-3}`, toolError},
 		{`{"paths":["a.go"],"maxCommits":1000000}`, 0},
 		{`{"paths":["a.go"],"maxCommits":null}`, 0},
 	}
@@ -573,6 +574,12 @@ func TestMCPGetContextForFilesBadArgs(t *testing.T) {
 		if c.code == 0 {
 			if resp.Error != nil {
 				t.Errorf("%s: want result, got error %+v", c.args, resp.Error)
+			}
+			continue
+		}
+		if c.code == toolError {
+			if text := mcpToolErrorText(t, resp); !strings.Contains(text, "max commits") {
+				t.Errorf("%s: tool error should explain maxCommits, got %q", c.args, text)
 			}
 			continue
 		}

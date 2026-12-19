@@ -98,6 +98,10 @@ func resolveHistoryBranch(branch string) (string, error) {
 // each with its AGIT note summary attached. since filters via `git log
 // --since`; paths optionally limits the walk to commits touching those paths.
 func walkContextLogEntries(maxCount int, rev string, since string, paths []string) ([]contextLogEntry, error) {
+	// A repo with no commits yet has no history, which is not an error.
+	if rev == "HEAD" && resolveRevQuiet("HEAD") == "" {
+		return []contextLogEntry{}, nil
+	}
 	logArgs := []string{
 		"log",
 		"--format=%H%x00%h%x00%ad%x00%s",

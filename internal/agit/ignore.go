@@ -19,12 +19,24 @@ const agitStateIgnoreBlock = "\n# agit: local agent state, never commit\n.agit/\
 // file that does not end in a newline gets one more so the previous rule
 // is not merged into the comment line.
 
+// agitStateDir is .agit/state at the root of the current work tree. Every
+// reader and writer of local state goes through it, so agit run from a
+// subdirectory (an MCP client started in web/app, agit checkout from src/)
+// uses the same files as the post-commit hook, which git runs from the
+// root. Outside a work tree it falls back to the working directory.
+func agitStateDir() string {
+	if top, err := gitTopLevel(); err == nil {
+		return filepath.Join(filepath.FromSlash(top), ".agit", "state")
+	}
+	return filepath.Join(".agit", "state")
+}
+
 // ensureAgitStateIgnored makes .agit/ ignored in the current repository.
 // It is a no-op when any ignore rule already covers it (a .gitignore entry,
 // a global excludes file, or a previous run). It reports whether it changed
 // anything.
 func ensureAgitStateIgnored() (bool, error) {
-	if _, err := gitwrap.OutputQuiet("check-ignore", "-q", ".agit/state/current.json"); err == nil {
+	if _, err := gitwrap.OutputQuiet("check-ignore", "-q", filepath.Join(agitStateDir(), "current.json")); err == nil {
 		return false, nil
 	}
 
