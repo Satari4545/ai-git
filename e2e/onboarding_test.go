@@ -74,7 +74,7 @@ func TestOnboarding(t *testing.T) {
 		"[PASS] agit init (notes refspec)",
 		"[PASS] notes survive amend/rebase",
 		"[WARN] bridge configured",
-		"[WARN] bridge CLI on PATH",
+		"[SKIP] bridge CLI on PATH",
 		"[WARN] post-commit hook",
 	)
 	mustNotContain(t, "doctor before setup", doctor, "[FAIL]")
