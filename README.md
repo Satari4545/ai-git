@@ -361,4 +361,7 @@ Public License v3.0 ([LICENSE](LICENSE)). If you want to use it without the
 AGPL-3.0 obligations, for example inside proprietary software or a hosted
 service, buy a commercial license ([COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)).
 
+Contributions are welcome under the [Contributor License Agreement](CLA.md);
+see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 Copyright (c) 2026 Satari4545. All rights reserved.

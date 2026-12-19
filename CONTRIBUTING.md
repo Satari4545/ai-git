@@ -6,9 +6,13 @@ retrieval, privacy, or Git-native behavior are the most welcome. Before you
 start a large change, open an issue to discuss it.
 
 ai-git is dual-licensed under AGPL-3.0 ([LICENSE](LICENSE)) and a commercial
-license ([COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)). Contributions may
-therefore need separate contribution terms. If you have questions about that,
-ask in an issue before you invest in a large change.
+license ([COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)). So that contributions
+can ship under both, first-time contributors sign the
+[Contributor License Agreement](CLA.md) (CLA). You keep the copyright in your
+work; the CLA lets the maintainer license it under the AGPL-3.0 and
+commercially. When you open your first pull request, a bot posts the one-line
+comment to sign with. A sign-off (DCO) alone isn't enough, because it doesn't
+cover the commercial license.
 
 ## Development setup
 

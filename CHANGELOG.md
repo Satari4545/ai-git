@@ -290,6 +290,10 @@
 - The README opens with a short demo GIF (record context, `agit commit`,
   `agit why`). A new `demo` workflow renders it from a VHS tape in
   `docs/demo/`.
+- Outside contributions are accepted under a Contributor License Agreement
+  (`CLA.md`), so contributed code can ship under both the AGPL-3.0 and the
+  commercial license. A CLA workflow asks first-time contributors to sign on
+  their pull request.
 
 ### Tests
 
