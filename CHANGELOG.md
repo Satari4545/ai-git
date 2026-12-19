@@ -88,6 +88,13 @@
   are never rewritten.
 - The MCP server's `serverInfo.version` reports the build version (the same
   value as `agit --version`) instead of a hardcoded `0.1.0`.
+- `scripts/build-release.ps1` builds `agit-windows-arm64.exe` (and its
+  `.sha256`), so a local release has every asset the npm installer can ask
+  for, the same set the release workflow builds. It also fails on a broken
+  `go build` and restores `GOOS`/`GOARCH` even on failure. New `-OutputDir`
+  and opt-in `-Sign` options; `-Sign` adds the cosign `.sig`/`.pem` files the
+  workflow publishes. Both builders now write `.sha256` files that name the
+  bare asset, so `sha256sum -c` works on downloaded assets.
 
 ## v0.2.0 (2026-10-02)
 
