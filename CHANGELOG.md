@@ -86,6 +86,8 @@
   runs before the context ID is hashed, so the `Agit-Context-ID` trailer
   still matches the stored note. The JSON shape is unchanged, and file paths
   are never rewritten.
+- The MCP server's `serverInfo.version` reports the build version (the same
+  value as `agit --version`) instead of a hardcoded `0.1.0`.
 
 ## v0.2.0 (2026-10-02)
 

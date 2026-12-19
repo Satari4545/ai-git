@@ -3,6 +3,9 @@ package agit
 import (
 	"bytes"
 	"encoding/json"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -268,5 +271,76 @@ func TestMCPLongLineSurvives(t *testing.T) {
 	}
 	if responses[0].Error != nil {
 		t.Errorf("300KB line: want result, got error %v", responses[0].Error)
+	}
+}
+
+// serverInfo reports the build version (main's -ldflags value), not a
+// hardcoded one, so MCP clients and bug reports name the real release.
+func TestMCPInitializeReportsBuildVersion(t *testing.T) {
+	testutil.InitRepo(t)
+	defer func(v string) { buildVersion = v }(buildVersion)
+
+	for _, version := range []string{"v9.8.7-test", ""} {
+		want := buildVersion
+		if version != "" {
+			want = version
+		}
+		SetVersion(version)
+
+		responses := runMCPExchange(t, "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n")
+		if len(responses) != 1 || responses[0].Error != nil {
+			t.Fatalf("initialize: want one result, got %+v", responses)
+		}
+		var result struct {
+			ServerInfo struct {
+				Name    string `json:"name"`
+				Version string `json:"version"`
+			} `json:"serverInfo"`
+		}
+		if err := json.Unmarshal(responses[0].Result, &result); err != nil {
+			t.Fatalf("initialize result: %v", err)
+		}
+		if result.ServerInfo.Name != "agit" || result.ServerInfo.Version != want {
+			t.Errorf("SetVersion(%q): serverInfo = %+v, want agit %s", version, result.ServerInfo, want)
+		}
+	}
+}
+
+// The release version reaches serverInfo through main: build agit with the
+// release workflow's -ldflags and ask the binary itself.
+func TestMCPServeBinaryReportsLdflagsVersion(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate the test source file")
+	}
+	bin := filepath.Join(t.TempDir(), "agit")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	build := exec.Command("go", "build", "-ldflags", "-X main.version=v9.8.7-ldflags", "-o", bin, "./cmd/agit")
+	build.Dir = filepath.Join(filepath.Dir(file), "..", "..")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("go build ./cmd/agit failed: %v\n%s", err, out)
+	}
+
+	serve := exec.Command(bin, "mcp", "serve")
+	serve.Dir = testutil.InitRepo(t)
+	serve.Stdin = strings.NewReader("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"}\n")
+	out, err := serve.Output()
+	if err != nil {
+		t.Fatalf("agit mcp serve failed: %v", err)
+	}
+	var resp struct {
+		Result struct {
+			ServerInfo struct {
+				Version string `json:"version"`
+			} `json:"serverInfo"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(out), &resp); err != nil {
+		t.Fatalf("initialize response %q: %v", out, err)
+	}
+	if got := resp.Result.ServerInfo.Version; got != "v9.8.7-ldflags" {
+		t.Errorf("serverInfo.version = %q, want the -ldflags version v9.8.7-ldflags", got)
 	}
 }
