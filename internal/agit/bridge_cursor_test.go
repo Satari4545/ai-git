@@ -1,28 +1,11 @@
 package agit
 
 import (
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Satari4545/ai-git/internal/testutil"
 )
-
-func pathWithGitOnly(t *testing.T) string {
-	t.Helper()
-
-	git, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := t.TempDir()
-	if err := os.Symlink(git, filepath.Join(dir, "git")); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
 
 func TestCursorBridgeRegistered(t *testing.T) {
 	b, err := GetBridge("cursor")
@@ -49,7 +32,7 @@ func TestCursorBridgeRegistered(t *testing.T) {
 
 func TestCursorInstall(t *testing.T) {
 	dir := testutil.InitRepo(t)
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 
 	b, err := GetBridge("cursor")
 	if err != nil {
@@ -95,7 +78,7 @@ func TestCursorSessionSetGetUnset(t *testing.T) {
 
 func TestCursorProvideWithoutCLI(t *testing.T) {
 	testutil.InitRepo(t)
-	t.Setenv("PATH", pathWithGitOnly(t))
+	t.Setenv("PATH", testutil.GitOnlyPATH(t))
 
 	b, err := GetBridge("cursor")
 	if err != nil {
@@ -109,7 +92,7 @@ func TestCursorProvideWithoutCLI(t *testing.T) {
 
 func TestCursorFeedWithoutCLI(t *testing.T) {
 	dir := testutil.InitRepo(t)
-	t.Setenv("PATH", pathWithGitOnly(t))
+	t.Setenv("PATH", testutil.GitOnlyPATH(t))
 
 	head := testutil.CommitFile(t, dir, "feat.go", "package x", "feature work")
 	addAgitNote(t, dir, head, testCheckoutNote)

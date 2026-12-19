@@ -33,39 +33,16 @@ func TestPiBridgeRegistered(t *testing.T) {
 	}
 }
 
-func writePiStub(t *testing.T, script string) (argsPath string) {
+func writePiStub(t *testing.T, cli testutil.FakeCLI) (argsPath string) {
 	t.Helper()
 
-	dir := t.TempDir()
-	argsPath = filepath.Join(dir, "args")
-	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return argsPath
+	return testutil.FakeCLIOnPath(t, "pi", cli)
 }
 
 func writePiArgsStub(t *testing.T, output string) (argsPath string) {
 	t.Helper()
 
-	dir := t.TempDir()
-	argsPath = filepath.Join(dir, "args")
-	script := "#!/bin/sh\nprintf '%s\\0' \"$@\" > " + argsPath + "\nprintf '%s' '" + output + "'\n"
-	if err := os.WriteFile(filepath.Join(dir, "pi"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return argsPath
-}
-
-func readNulArgs(t *testing.T, argsPath string) []string {
-	t.Helper()
-
-	raw, err := os.ReadFile(argsPath)
-	if err != nil {
-		t.Fatalf("args file not written: %v", err)
-	}
-	return strings.Split(strings.TrimSuffix(string(raw), "\x00"), "\x00")
+	return testutil.FakeCLIOnPath(t, "pi", testutil.FakeCLI{Stdout: output})
 }
 
 func TestPiInstallSetsGitConfig(t *testing.T) {
@@ -144,7 +121,7 @@ func TestPiFeedPinnedSession(t *testing.T) {
 		t.Fatalf("Feed failed: %v", err)
 	}
 
-	args := readNulArgs(t, argsPath)
+	args := testutil.ReadFakeCLIArgs(t, argsPath)
 	if len(args) != 4 {
 		t.Fatalf("pi args = %q, want 4 args", args)
 	}
@@ -165,9 +142,7 @@ func TestPiFeedPinnedSession(t *testing.T) {
 func TestPiFeedContinueFallback(t *testing.T) {
 	dir := testutil.InitRepo(t)
 	t.Setenv("AGIT_PI_SESSION_ID", "")
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PI_CODING_AGENT_DIR", "")
-	t.Setenv("PI_CODING_AGENT_SESSION_DIR", "")
+	testutil.SetHome(t, t.TempDir())
 	argsPath := writePiArgsStub(t, "")
 
 	head := testutil.CommitFile(t, dir, "feat.go", "package x", "feature work")
@@ -188,7 +163,7 @@ func TestPiFeedContinueFallback(t *testing.T) {
 		t.Fatalf("Feed failed: %v", err)
 	}
 
-	args := readNulArgs(t, argsPath)
+	args := testutil.ReadFakeCLIArgs(t, argsPath)
 	if len(args) != 3 {
 		t.Fatalf("pi args = %q, want 3 args", args)
 	}
@@ -200,7 +175,7 @@ func TestPiFeedContinueFallback(t *testing.T) {
 func TestPiFeedReportsPiError(t *testing.T) {
 	testutil.InitRepo(t)
 	t.Setenv("AGIT_PI_SESSION_ID", "feed-id-123")
-	writePiStub(t, "#!/bin/sh\necho 'session not found' >&2\nexit 1\n")
+	writePiStub(t, testutil.FakeCLI{Stderr: "session not found\n", ExitCode: 1})
 
 	b, err := GetBridge("pi")
 	if err != nil {
@@ -230,7 +205,7 @@ func TestPiProvide(t *testing.T) {
 		t.Errorf("Provide did not return the JSON object: %s", raw)
 	}
 
-	args := readNulArgs(t, argsPath)
+	args := testutil.ReadFakeCLIArgs(t, argsPath)
 	if len(args) != 4 {
 		t.Fatalf("pi args = %q, want 4 args", args)
 	}
@@ -269,12 +244,12 @@ func TestPiProvideErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	writePiStub(t, "#!/bin/sh\necho 'not json at all'\n")
+	writePiStub(t, testutil.FakeCLI{Stdout: "not json at all\n"})
 	if _, err := b.Provide(); err == nil {
 		t.Error("expected error for non-JSON stdout, got nil")
 	}
 
-	writePiStub(t, "#!/bin/sh\necho 'pi exploded' >&2\nexit 1\n")
+	writePiStub(t, testutil.FakeCLI{Stderr: "pi exploded\n", ExitCode: 1})
 	_, err = b.Provide()
 	if err == nil || !strings.Contains(err.Error(), "pi exploded") {
 		t.Errorf("expected pi stderr in Provide error, got: %v", err)
@@ -306,15 +281,15 @@ func TestActiveBridgePi(t *testing.T) {
 
 func TestMCPInstallPiViaCLI(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	argsPath := writePiArgsStub(t, "")
 
 	if err := MCPInstall("pi"); err != nil {
 		t.Fatalf("MCPInstall(pi) failed: %v", err)
 	}
 
-	args := readNulArgs(t, argsPath)
-	want := []string{"mcp", "add", "agit", "--", "agit", "mcp", "serve"}
+	args := testutil.ReadFakeCLIArgs(t, argsPath)
+	want := []string{"mcp", "add", "agit", "--", agitMCPCommand(), "mcp", "serve"}
 	if len(args) != len(want) {
 		t.Fatalf("pi args = %q, want %q", args, want)
 	}
@@ -327,9 +302,8 @@ func TestMCPInstallPiViaCLI(t *testing.T) {
 
 func TestMCPInstallPiJSONFallback(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv("PI_CODING_AGENT_DIR", "")
 
 	if err := MCPInstall("pi"); err != nil {
 		t.Fatalf("MCPInstall(pi) failed: %v", err)
@@ -354,8 +328,8 @@ func TestMCPInstallPiJSONFallback(t *testing.T) {
 	if !ok {
 		t.Fatalf("agit server missing from mcp.json:\n%s", raw)
 	}
-	if server.Command != "agit" {
-		t.Errorf("command = %q, want agit", server.Command)
+	if server.Command != agitMCPCommand() {
+		t.Errorf("command = %q, want %q", server.Command, agitMCPCommand())
 	}
 	if len(server.Args) != 2 || server.Args[0] != "mcp" || server.Args[1] != "serve" {
 		t.Errorf("args = %v, want [mcp serve]", server.Args)
@@ -376,9 +350,8 @@ func TestMCPInstallPiJSONFallback(t *testing.T) {
 
 func TestMCPInstallPiJSONFallbackPreservesExisting(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv("PI_CODING_AGENT_DIR", "")
 
 	agentDir := filepath.Join(home, ".pi", "agent")
 	if err := os.MkdirAll(agentDir, 0o755); err != nil {
@@ -413,9 +386,9 @@ func TestMCPInstallPiJSONFallbackPreservesExisting(t *testing.T) {
 
 func TestMCPInstallPiJSONFallbackEnvOverride(t *testing.T) {
 	agentDir := t.TempDir()
+	testutil.SetHome(t, t.TempDir())
 	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv("HOME", t.TempDir())
 
 	if err := MCPInstall("pi"); err != nil {
 		t.Fatalf("MCPInstall(pi) failed: %v", err)
@@ -437,9 +410,8 @@ func TestMCPInstallPiJSONFallbackEnvOverride(t *testing.T) {
 
 func TestMCPInstallPiJSONFallbackRefusesCorrupt(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 	t.Setenv("PATH", t.TempDir())
-	t.Setenv("PI_CODING_AGENT_DIR", "")
 
 	agentDir := filepath.Join(home, ".pi", "agent")
 	if err := os.MkdirAll(agentDir, 0o755); err != nil {

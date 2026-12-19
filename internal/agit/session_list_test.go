@@ -81,10 +81,7 @@ func writePiSessionFile(t *testing.T, agentDir, slug, id, cwd, userMsg string, m
 func isolateSessionEnv(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("CODEX_HOME", "")
-	t.Setenv("PI_CODING_AGENT_DIR", "")
-	t.Setenv("PI_CODING_AGENT_SESSION_DIR", "")
+	testutil.SetHome(t, home)
 	return home
 }
 
@@ -279,7 +276,7 @@ func TestResolveFeedSessionNone(t *testing.T) {
 func TestCodexFeedSmartSingleSession(t *testing.T) {
 	dir := testutil.InitRepo(t)
 	home := isolateSessionEnv(t)
-	stubDir := writeCodexStub(t, "")
+	stubArgs := writeCodexStub(t, "")
 	writeCodexSessionFile(t, home, "smart-session-id", dir, "work", time.Now())
 
 	head := testutil.CommitFile(t, dir, "feat.go", "package x", "feature work")
@@ -292,7 +289,7 @@ func TestCodexFeedSmartSingleSession(t *testing.T) {
 	if err := b.Feed(ctx); err != nil {
 		t.Fatalf("Feed failed: %v", err)
 	}
-	args := readCodexStubArgs(t, stubDir)
+	args := readCodexStubArgs(t, stubArgs)
 	if !strings.Contains(args, "smart-session-id") {
 		t.Errorf("feed should target the single live session:\n%s", args)
 	}
@@ -304,7 +301,7 @@ func TestCodexFeedSmartSingleSession(t *testing.T) {
 func TestCodexFeedSmartMultipleSessions(t *testing.T) {
 	dir := testutil.InitRepo(t)
 	home := isolateSessionEnv(t)
-	stubDir := writeCodexStub(t, "")
+	stubArgs := writeCodexStub(t, "")
 	now := time.Now()
 	writeCodexSessionFile(t, home, "older-session-id", dir, "old", now.Add(-time.Hour))
 	writeCodexSessionFile(t, home, "newer-session-id", dir, "new", now)
@@ -321,7 +318,7 @@ func TestCodexFeedSmartMultipleSessions(t *testing.T) {
 			t.Errorf("Feed failed: %v", err)
 		}
 	})
-	args := readCodexStubArgs(t, stubDir)
+	args := readCodexStubArgs(t, stubArgs)
 	if !strings.Contains(args, "newer-session-id") {
 		t.Errorf("feed should target the most recent session:\n%s", args)
 	}
