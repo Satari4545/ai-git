@@ -40,6 +40,7 @@ func Doctor() error {
 
 	checks := []doctorCheck{
 		{"agit init (notes refspec)", checkDoctorNotesRefspec},
+		{"notes survive amend/rebase", checkDoctorNotesRewriteRef},
 		{"bridge configured", checkDoctorBridgeConfigured},
 		{"bridge CLI on PATH", checkDoctorBridgeCLI},
 		{"MCP server installed", checkDoctorMCPInstalled},
@@ -86,6 +87,13 @@ func checkDoctorNotesRefspec() (doctorStatus, string) {
 		}
 	}
 	return doctorWarn, "plain `git fetch` will skip agit notes — run `agit init` to add the notes refspec"
+}
+
+func checkDoctorNotesRewriteRef() (doctorStatus, string) {
+	if notesRewriteRefConfigured() {
+		return doctorPass, ""
+	}
+	return doctorWarn, "`git commit --amend`/`git rebase` will drop agit notes — run `agit init` to set notes.rewriteRef"
 }
 
 func checkDoctorBridgeConfigured() (doctorStatus, string) {

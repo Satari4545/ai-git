@@ -100,6 +100,9 @@ type noteSummary struct {
 	Risks     []string `json:"risks,omitempty"`
 	NextSteps []string `json:"nextSteps,omitempty"`
 	CreatedAt string   `json:"createdAt,omitempty"`
+	// Carried counts the source contexts folded into this note (rebase
+	// squash/fixup or `agit context carry`); 0 for an ordinary note.
+	Carried int `json:"carried,omitempty"`
 }
 
 // Only the needed fields are mirrored; the rest is ignored so schema
@@ -125,14 +128,20 @@ type agitNote struct {
 		ActiveFiles []string `json:"activeFiles"`
 		CreatedAt   string   `json:"createdAt"`
 	} `json:"agentContext"`
+	CarriedFrom []carriedContext `json:"carriedFrom"`
 }
 
 // A malformed or empty note returns an error; the caller decides how to show it.
+// Concatenated notes (rebase squash/fixup) are merged by parseAgitNote first.
 func summarizeNote(raw []byte) (*noteSummary, error) {
+	logical, err := parseAgitNote(raw)
+	if err != nil {
+		return nil, fmt.Errorf("unreadable note: %w", err)
+	}
 	// Unmarshal into a pointer so a JSON null payload decodes to nil
 	// instead of silently producing a zero-value note.
 	var note *agitNote
-	if err := json.Unmarshal(raw, &note); err != nil {
+	if err := json.Unmarshal(logical, &note); err != nil {
 		return nil, fmt.Errorf("unreadable note: %w", err)
 	}
 	if note == nil {
@@ -171,7 +180,50 @@ func summarizeNote(raw []byte) (*noteSummary, error) {
 		}
 	}
 
+	// A note that folds several contexts keeps the newest one's intent and
+	// next steps (above), and adds every folded context's files, decisions,
+	// and risks: together they explain the combined commit.
+	if len(note.CarriedFrom) > 0 {
+		summary.Carried = len(note.CarriedFrom)
+		for _, e := range note.CarriedFrom {
+			files := e.Files
+			if len(e.AgentContext) > 0 {
+				var ac struct {
+					ActiveFiles []string `json:"activeFiles"`
+					Decisions   []string `json:"decisions"`
+					Risks       []string `json:"risks"`
+				}
+				if json.Unmarshal(e.AgentContext, &ac) == nil {
+					files = ac.ActiveFiles
+					summary.Decisions = appendUnique(summary.Decisions, ac.Decisions...)
+					summary.Risks = appendUnique(summary.Risks, ac.Risks...)
+				}
+			}
+			summary.Files = appendUnique(summary.Files, files...)
+		}
+	}
+
 	return summary, nil
+}
+
+// appendUnique appends the items not already in list, keeping order.
+func appendUnique(list []string, items ...string) []string {
+	for _, item := range items {
+		if item == "" {
+			continue
+		}
+		found := false
+		for _, existing := range list {
+			if existing == item {
+				found = true
+				break
+			}
+		}
+		if !found {
+			list = append(list, item)
+		}
+	}
+	return list
 }
 
 func buildContextLog(opts contextLogOptions) ([]contextLogEntry, error) {

@@ -143,8 +143,10 @@ func RestoreHEADContext() (bool, error) {
 		return false, nil
 	}
 
-	var rawNote json.RawMessage
-	if err := json.Unmarshal([]byte(note), &rawNote); err != nil {
+	// Tolerant of concatenated notes (rebase squash/fixup with
+	// notes.rewriteRef): they restore as one merged logical note.
+	rawNote, err := parseAgitNote([]byte(note))
+	if err != nil {
 		return false, fmt.Errorf("invalid AGIT note on HEAD: %w", err)
 	}
 

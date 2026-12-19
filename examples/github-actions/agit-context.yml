@@ -1,0 +1,46 @@
+# ai-git context for pull requests.
+#
+# Copy this file to .github/workflows/agit-context.yml in your repository.
+#
+# - On opened/synchronize/reopened it posts (and keeps updating) one PR
+#   comment summarizing the ai-git context recorded on the PR's commits:
+#   intents, decisions, risks, next steps, and commits without context or
+#   whose notes were never pushed.
+# - When the PR is merged by squash or rebase, GitHub creates new commits
+#   that the original context notes do not follow. The action carries the
+#   PR's notes onto the merge commit and pushes refs/notes/agit, so
+#   `agit context log`, `agit checkout`, and MCP get_history keep working on
+#   the base branch. Plain merge commits need nothing: their history keeps
+#   the original commits and notes.
+#
+# Contributors push context with `agit push` (or `git push origin
+# refs/notes/agit`). Fork PRs get no comment and no carry: their token is
+# read-only and their notes live in the fork.
+
+name: ai-git context
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: write # push refs/notes/agit after a squash/rebase merge
+  pull-requests: write # create/update the context summary comment
+
+concurrency:
+  group: agit-context-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event.action != 'closed' }}
+
+jobs:
+  agit-context:
+    if: github.event.action != 'closed' || github.event.pull_request.merged
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the summary and carry walk the PR's commits
+
+      # Pin to a release tag or commit SHA instead of main.
+      - uses: Satari4545/ai-git/.github/actions/agit-context@main
+        with:
+          agit-version: latest # pin, e.g. 0.3.0
