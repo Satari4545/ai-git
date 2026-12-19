@@ -95,6 +95,11 @@
   and opt-in `-Sign` options; `-Sign` adds the cosign `.sig`/`.pem` files the
   workflow publishes. Both builders now write `.sha256` files that name the
   bare asset, so `sha256sum -c` works on downloaded assets.
+- The Homebrew formula template declares `license "AGPL-3.0-only"` and the
+  real homepage (https://github.com/Satari4545/ai-git). Its `brew test` now
+  expects `agit vX.Y.Z`, which is what release builds print. A test keeps
+  the installer, both release builders, and the formula on the same asset
+  names.
 
 ## v0.2.0 (2026-10-02)
 

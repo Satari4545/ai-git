@@ -1,8 +1,8 @@
 class Agit < Formula
   desc "Git with AI coding-agent context attached to commits"
-  homepage "https://ai-git.dev"
+  homepage "https://github.com/Satari4545/ai-git"
   version "VERSION"
-  license :cannot_represent
+  license "AGPL-3.0-only"
 
   on_macos do
     if Hardware::CPU.arm?
@@ -29,6 +29,7 @@ class Agit < Formula
   end
 
   test do
-    assert_match "agit #{version}", shell_output("#{bin}/agit --version")
+    # Release builds stamp the tag (vX.Y.Z), so --version prints "agit vX.Y.Z".
+    assert_match "agit v#{version}", shell_output("#{bin}/agit --version")
   end
 end
