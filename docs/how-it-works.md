@@ -74,7 +74,7 @@ sends.
 | Field | Content |
 | --- | --- |
 | `agentThinking.intentSummary` | The intent from `--intent`, then `AGIT_INTENT`, then the agent context, then the commit message. The name is historical. It holds no reasoning. |
-| `codeReality.activeFiles` | Changed file names. For the hook, these are the commit's files. For `agit commit`, they are the files staged before `git commit` runs, so `agit commit -a` or `agit commit <path>` currently records an empty list and diffstat. Stage first, or use the hook. |
+| `codeReality.activeFiles` | The file names the commit changes, compared with its first parent. `agit commit` works them out before it runs `git commit`, including what `-a`, `-i`, `-o` and pathspecs stage: it replays that staging in a temporary copy of the index, never in yours. An `--amend` is compared with the parent of the commit it replaces. `-p`/`--interactive` record the files staged beforehand. |
 | `codeReality.gitStatus` | `git status --short` (file names and status letters). |
 | `codeReality.diffStat` | `git diff --stat` (file names and line counts). This is never diff content. |
 | `mcp.resources` | The same file list as `file://` URIs. |

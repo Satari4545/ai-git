@@ -182,6 +182,17 @@
   agit. The JSON shape is unchanged, and the stored note is untouched.
 - `package.json` declares the license as the SPDX id `AGPL-3.0-only`
   instead of the deprecated `AGPL-3.0`.
+- `agit commit -a`, `agit commit <path>` (also `-i`, `-o` and
+  `--pathspec-from-file`) and `agit commit --amend` recorded the wrong file
+  list, status and diffstat in `logicState`. agit read the index before git
+  staged anything, so `-a` recorded only what was already staged (often
+  nothing) and a pathspec commit recorded unrelated staged files. agit now
+  replays the staging `git commit` will do in a temporary copy of the index
+  (your index is never written) and records what the commit contains. An
+  `--amend` is compared with the parent of the commit it replaces.
+- `agit commit -m <msg> -- <path>` failed: agit appended its trailer (and
+  the suggested message) after `--`, where git reads them as pathspecs.
+  agit's options now go before `--`.
 
 ### Docs and help
 

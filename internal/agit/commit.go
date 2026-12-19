@@ -79,9 +79,8 @@ func Commit(args []string) error {
 		}
 	}
 
-	msgArgs := parseCommitMessageArgs(commitArgs)
-	if !msgArgs.hasMessageSource() && hasAgentCtx && agentCtx.CommitMessageSuggestion != "" {
-		commitArgs = append(commitArgs, "-m", agentCtx.CommitMessageSuggestion)
+	if !parseCommitArgs(commitArgs).hasMessageSource() && hasAgentCtx && agentCtx.CommitMessageSuggestion != "" {
+		commitArgs = withCommitOptions(commitArgs, "-m", agentCtx.CommitMessageSuggestion)
 	}
 
 	intent := extractIntent(args)
@@ -98,7 +97,14 @@ func Commit(args []string) error {
 		fmt.Println("agit: capturing staged Git state")
 	}
 
-	_, contextID, rawState, err := state.Capture(intent, sanitizeLogicDelta)
+	// Capture what the commit will contain, which is more than the
+	// index holds with -a, -i/-o or pathspecs (see commit_preview.go).
+	snap, cleanup, err := previewCommit(parseCommitArgs(commitArgs))
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "agit: warning: could not work out which files the commit will contain (%v); recording the staged files\n", err)
+	}
+	_, contextID, rawState, err := state.CaptureSnapshot(intent, snap, sanitizeLogicDelta)
+	cleanup()
 	if err != nil {
 		return err
 	}
@@ -157,7 +163,7 @@ func recordedContextUsable(ctx *AgentContext, ok bool, digest string, commitArgs
 // amendsConsumingCommit reports whether commitArgs amend HEAD and HEAD is
 // the commit that consumed the active context.
 func amendsConsumingCommit(commitArgs []string, marker *consumedContextMarker) bool {
-	if !hasAgitFlag(commitArgs, "--amend") {
+	if !parseCommitArgs(commitArgs).amend {
 		return false
 	}
 	head, err := gitwrap.OutputQuiet("rev-parse", "HEAD")
@@ -301,18 +307,32 @@ func stripAgitArgs(args []string) []string {
 	return out
 }
 
-// commitMessageArgs is what a git commit argument list says about the
-// commit message.
-type commitMessageArgs struct {
+// commitArgs is what a git commit argument list says about the commit
+// message and about what the commit will contain.
+type commitArgs struct {
 	messages      []string // -m/--message values, in order
 	fromFile      bool     // -F/--file
 	reusesMessage bool     // -C/-c/--reuse-message/--reedit-message
+
+	all              bool     // -a/--all: also stage modified and deleted tracked files
+	include          bool     // -i/--include: also stage the pathspecs
+	only             bool     // -o/--only: commit only the pathspecs (implied by pathspecs)
+	amend            bool     // --amend
+	interactive      bool     // -p/--patch/--interactive: content picked by hand
+	pathspecs        []string // pathspec arguments, from the command line
+	pathspecFromFile string   // --pathspec-from-file
+	pathspecFileNul  bool     // --pathspec-file-nul
+
+	// separator is the index of the "--" (or "--end-of-options") that ends
+	// the options, or -1. Options agit adds must go before it, or git
+	// would read them as pathspecs.
+	separator int
 }
 
 // hasMessageSource reports whether git will take the message from the
 // arguments, so agit must not add its suggested -m (git also rejects -m
 // combined with -F/-C/-c).
-func (p commitMessageArgs) hasMessageSource() bool {
+func (p commitArgs) hasMessageSource() bool {
 	return len(p.messages) > 0 || p.fromFile || p.reusesMessage
 }
 
@@ -321,7 +341,7 @@ func (p commitMessageArgs) hasMessageSource() bool {
 // next argument; optional values (-u<mode>, -S<keyid>) only from the rest
 // of the cluster.
 const (
-	commitShortRequiredValue = "mFCct"
+	commitShortRequiredValue = "mFCctU"
 	commitShortOptionalValue = "uS"
 )
 
@@ -339,15 +359,18 @@ var commitLongRequiredValue = map[string]bool{
 	"cleanup":            true,
 	"trailer":            true,
 	"pathspec-from-file": true,
+	"unified":            true,
+	"inter-hunk-context": true,
 }
 
-// parseCommitMessageArgs parses commit args the way git's parse-options
-// does for the message options: short options may be clustered
-// (-am msg, -sm msg, -amsg), and the first option in a cluster that takes
-// a value consumes the rest of the cluster as that value, or the next
-// argument when the cluster ends there. Parsing stops at "--".
-func parseCommitMessageArgs(args []string) commitMessageArgs {
-	var p commitMessageArgs
+// parseCommitArgs parses commit args the way git's parse-options does:
+// short options may be clustered (-am msg, -sm msg, -amsg), and the first
+// option in a cluster that takes a value consumes the rest of the cluster
+// as that value, or the next argument when the cluster ends there.
+// Arguments that are not options are pathspecs, and so is everything
+// after "--".
+func parseCommitArgs(args []string) commitArgs {
+	p := commitArgs{separator: -1}
 
 	record := func(option string, value string) {
 		switch option {
@@ -357,12 +380,42 @@ func parseCommitMessageArgs(args []string) commitMessageArgs {
 			p.fromFile = true
 		case "C", "c", "reuse-message", "reedit-message":
 			p.reusesMessage = true
+		case "pathspec-from-file":
+			p.pathspecFromFile = value
+		}
+	}
+	flag := func(option string) {
+		switch option {
+		case "a", "all":
+			p.all = true
+		case "no-all":
+			p.all = false
+		case "i", "include":
+			p.include = true
+		case "no-include":
+			p.include = false
+		case "o", "only":
+			p.only = true
+		case "no-only":
+			p.only = false
+		case "amend":
+			p.amend = true
+		case "no-amend":
+			p.amend = false
+		case "p", "patch", "interactive":
+			p.interactive = true
+		case "pathspec-file-nul":
+			p.pathspecFileNul = true
+		case "no-pathspec-file-nul":
+			p.pathspecFileNul = false
 		}
 	}
 
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if a == "--" {
+		if a == "--" || a == "--end-of-options" {
+			p.separator = i
+			p.pathspecs = append(p.pathspecs, args[i+1:]...)
 			break
 		}
 
@@ -377,11 +430,14 @@ func parseCommitMessageArgs(args []string) commitMessageArgs {
 			}
 			if hasValue {
 				record(name, value)
+			} else {
+				flag(name)
 			}
 			continue
 		}
 
 		if len(a) < 2 || a[0] != '-' {
+			p.pathspecs = append(p.pathspecs, a)
 			continue
 		}
 
@@ -392,6 +448,7 @@ func parseCommitMessageArgs(args []string) commitMessageArgs {
 				break
 			}
 			if strings.IndexByte(commitShortRequiredValue, c) < 0 {
+				flag(string(c))
 				continue
 			}
 			value := cluster[j+1:]
@@ -410,8 +467,21 @@ func parseCommitMessageArgs(args []string) commitMessageArgs {
 	return p
 }
 
+// withCommitOptions adds options to git commit args before the "--" that
+// ends the options, if there is one, so they stay options.
+func withCommitOptions(args []string, options ...string) []string {
+	sep := parseCommitArgs(args).separator
+	if sep < 0 {
+		return append(args, options...)
+	}
+	out := make([]string, 0, len(args)+len(options))
+	out = append(out, args[:sep]...)
+	out = append(out, options...)
+	return append(out, args[sep:]...)
+}
+
 func hasCommitMessage(args []string) bool {
-	return len(parseCommitMessageArgs(args).messages) > 0
+	return len(parseCommitArgs(args).messages) > 0
 }
 
 func appendContextIDTrailer(args []string, contextID string) ([]string, bool) {
@@ -419,15 +489,15 @@ func appendContextIDTrailer(args []string, contextID string) ([]string, bool) {
 		return args, false
 	}
 
-	return append(args, "-m", "Agit-Context-ID: "+contextID), true
+	return withCommitOptions(args, "-m", "Agit-Context-ID: "+contextID), true
 }
 
 func hasCommitMessageFile(args []string) bool {
-	return parseCommitMessageArgs(args).fromFile
+	return parseCommitArgs(args).fromFile
 }
 
 func extractCommitMessage(args []string) string {
-	if messages := parseCommitMessageArgs(args).messages; len(messages) > 0 {
+	if messages := parseCommitArgs(args).messages; len(messages) > 0 {
 		return messages[0]
 	}
 	return ""

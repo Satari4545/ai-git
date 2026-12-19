@@ -181,6 +181,13 @@ Wraps `git commit` and attaches the context as a note.
    Even with `--allow-missing-context`, a note with `logicState` (file list and
    diffstat) is still attached.
 
+The file list and diffstat in `logicState` are what the commit contains.
+With `-a`, `-i`, `-o`, pathspecs, or `--pathspec-from-file`, agit replays the
+staging `git commit` will do in a temporary copy of the index before it
+captures, so your index is only changed by `git commit` itself. An
+`--amend` is compared with the parent of the commit it replaces. With
+`-p`/`--interactive`, agit records the files staged beforehand.
+
 Additional agit flags:
 
 - `--intent <text>`: overrides the intent stored in `logicState`.
