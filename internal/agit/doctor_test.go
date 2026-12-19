@@ -2,34 +2,12 @@ package agit
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Satari4545/ai-git/internal/testutil"
 )
-
-func writeFakeCLI(t *testing.T, dir, name, body string) {
-	t.Helper()
-	script := "#!/bin/sh\n" + body
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func gitOnlyDir(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	gitPath, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatalf("git not on PATH: %v", err)
-	}
-	if err := os.Symlink(gitPath, filepath.Join(dir, "git")); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
 
 func TestBridgeExecutableRegistered(t *testing.T) {
 	for _, name := range BridgeNames() {
@@ -67,7 +45,7 @@ func setupHealthyDoctorRepo(t *testing.T) string {
 	t.Helper()
 
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "remote", "add", "origin", "https://example.com/repo.git")
@@ -76,9 +54,7 @@ func setupHealthyDoctorRepo(t *testing.T) string {
 	}
 	testutil.RunGit(t, dir, "config", "agit.bridge", "codex")
 
-	bin := t.TempDir()
-	writeFakeCLI(t, bin, "codex", "exit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.FakeCLIOnPath(t, "codex", testutil.FakeCLI{})
 
 	configPath, err := codexMCPConfigPath()
 	if err != nil {
@@ -149,15 +125,13 @@ func TestDoctorNotARepo(t *testing.T) {
 
 func TestDoctorMissingRefspecWarns(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "remote", "add", "origin", "https://example.com/repo.git")
 	testutil.RunGit(t, dir, "config", "agit.bridge", "codex")
 
-	bin := t.TempDir()
-	writeFakeCLI(t, bin, "codex", "exit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.FakeCLIOnPath(t, "codex", testutil.FakeCLI{})
 
 	out := captureStdout(t, func() {
 		if err := Doctor(); err != nil {
@@ -180,8 +154,8 @@ func TestDoctorMissingRefspecWarns(t *testing.T) {
 
 func TestDoctorBridgeCLIMissing(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", gitOnlyDir(t))
+	testutil.SetHome(t, home)
+	t.Setenv("PATH", testutil.GitOnlyPATH(t))
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "config", "agit.bridge", "codex")
@@ -200,7 +174,7 @@ func TestDoctorBridgeCLIMissing(t *testing.T) {
 }
 
 func TestDoctorInvalidBridge(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "config", "agit.bridge", "bogus")
@@ -220,14 +194,12 @@ func TestDoctorInvalidBridge(t *testing.T) {
 
 func TestDoctorClaudeMCPViaCLI(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "config", "agit.bridge", "claude-code")
 
-	bin := t.TempDir()
-	writeFakeCLI(t, bin, "claude", "echo 'agit: agit mcp serve (stdio)'\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.FakeCLIOnPath(t, "claude", testutil.FakeCLI{Stdout: "agit: agit mcp serve (stdio)\n"})
 
 	out := captureStdout(t, func() {
 		if err := Doctor(); err != nil {
@@ -240,12 +212,12 @@ func TestDoctorClaudeMCPViaCLI(t *testing.T) {
 }
 
 func TestInitSuggestsDetectedBridge(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 	testutil.InitRepo(t)
 
 	bin := t.TempDir()
-	writeFakeCLI(t, bin, "gemini", "exit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+gitOnlyDir(t))
+	testutil.InstallFakeCLI(t, bin, "gemini", testutil.FakeCLI{})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+testutil.GitOnlyPATH(t))
 
 	out := captureStdout(t, func() {
 		if err := Init(); err != nil {
@@ -258,13 +230,13 @@ func TestInitSuggestsDetectedBridge(t *testing.T) {
 }
 
 func TestInitSuggestsMultipleDetectedBridges(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 	testutil.InitRepo(t)
 
 	bin := t.TempDir()
-	writeFakeCLI(t, bin, "codex", "exit 0\n")
-	writeFakeCLI(t, bin, "gemini", "exit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+gitOnlyDir(t))
+	testutil.InstallFakeCLI(t, bin, "codex", testutil.FakeCLI{})
+	testutil.InstallFakeCLI(t, bin, "gemini", testutil.FakeCLI{})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+testutil.GitOnlyPATH(t))
 
 	out := captureStdout(t, func() {
 		if err := Init(); err != nil {
@@ -277,8 +249,8 @@ func TestInitSuggestsMultipleDetectedBridges(t *testing.T) {
 }
 
 func TestInitSuggestsGenericWhenNoneDetected(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PATH", gitOnlyDir(t))
+	testutil.SetHome(t, t.TempDir())
+	t.Setenv("PATH", testutil.GitOnlyPATH(t))
 	testutil.InitRepo(t)
 
 	out := captureStdout(t, func() {
@@ -293,14 +265,12 @@ func TestInitSuggestsGenericWhenNoneDetected(t *testing.T) {
 
 func TestDoctorOpencodeMCPViaMCPKey(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "config", "agit.bridge", "opencode")
 
-	bin := t.TempDir()
-	writeFakeCLI(t, bin, "opencode", "exit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.FakeCLIOnPath(t, "opencode", testutil.FakeCLI{})
 
 	configDir := filepath.Join(home, ".config", "opencode")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
@@ -325,14 +295,12 @@ func TestDoctorOpencodeMCPViaMCPKey(t *testing.T) {
 
 func TestDoctorOpencodeMCPMissingWarns(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "config", "agit.bridge", "opencode")
 
-	bin := t.TempDir()
-	writeFakeCLI(t, bin, "opencode", "exit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.FakeCLIOnPath(t, "opencode", testutil.FakeCLI{})
 
 	installed, _, err := bridgeMCPInstalled("opencode")
 	if err != nil {
@@ -345,7 +313,7 @@ func TestDoctorOpencodeMCPMissingWarns(t *testing.T) {
 
 func TestDoctorOpencodeMCPKeyNotMcpServers(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	configDir := filepath.Join(home, ".config", "opencode")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {

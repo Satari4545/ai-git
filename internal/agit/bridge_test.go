@@ -3,55 +3,36 @@ package agit
 import (
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Satari4545/ai-git/internal/testutil"
 )
 
-// writeCodexStub installs a fake `codex` executable on PATH and returns the
-// stub directory. The CLI binary is the only thing stubbed in the bridge
-// tests: the real Codex CLI needs authentication and makes network calls,
-// so tests replace the binary itself while dispatch, Feed argument
-// building, Provide output parsing, and provider normalization all run for
-// real.
+// writeCodexStub installs a fake `codex` executable on PATH. The CLI binary
+// is the only thing stubbed in the bridge tests: the real Codex CLI needs
+// authentication and makes network calls, so tests replace the binary itself
+// while dispatch, Feed argument building, Provide output parsing, and
+// provider normalization all run for real.
 //
-// Invoked arguments are recorded at <dir>/args. When the invocation carries
-// --output-last-message <path> (the Provide path), provideJSON is written to
-// that path, mimicking `codex exec resume --output-last-message`.
-func writeCodexStub(t *testing.T, provideJSON string) string {
+// It returns the file the invocation's arguments are recorded in. When the
+// invocation carries --output-last-message <path> (the Provide path),
+// provideJSON is written to that path, mimicking `codex exec resume
+// --output-last-message`.
+func writeCodexStub(t *testing.T, provideJSON string) (argsFile string) {
 	t.Helper()
 
-	dir := t.TempDir()
-	argsPath := filepath.Join(dir, "args")
-	script := "#!/bin/sh\n" +
-		"echo \"$@\" > \"" + argsPath + "\"\n" +
-		"out=\"\"\n" +
-		"prev=\"\"\n" +
-		"for a in \"$@\"; do\n" +
-		"  if [ \"$prev\" = \"--output-last-message\" ]; then out=\"$a\"; fi\n" +
-		"  prev=\"$a\"\n" +
-		"done\n" +
-		"if [ -n \"$out\" ]; then\n" +
-		"  printf '%s' '" + provideJSON + "' > \"$out\"\n" +
-		"fi\n"
-	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return dir
+	return testutil.FakeCLIOnPath(t, "codex", testutil.FakeCLI{
+		OutputFlag:    "--output-last-message",
+		OutputContent: provideJSON,
+	})
 }
 
 // readCodexStubArgs returns the arguments the fake `codex` binary was
-// invoked with, failing the test if it was never invoked.
-func readCodexStubArgs(t *testing.T, stubDir string) string {
+// invoked with, space-joined, failing the test if it was never invoked.
+func readCodexStubArgs(t *testing.T, argsFile string) string {
 	t.Helper()
-	raw, err := os.ReadFile(filepath.Join(stubDir, "args"))
-	if err != nil {
-		t.Fatalf("codex stub was not invoked: %v", err)
-	}
-	return string(raw)
+	return strings.Join(testutil.ReadFakeCLIArgs(t, argsFile), " ")
 }
 
 // captureStdout runs fn with os.Stdout redirected to a pipe and returns
@@ -151,9 +132,8 @@ func TestBridgeDispatchNoArgsPrintsUsage(t *testing.T) {
 
 func TestBridgeDispatchFeed(t *testing.T) {
 	dir := testutil.InitRepo(t)
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CODEX_HOME", "")
-	stubDir := writeCodexStub(t, "")
+	testutil.SetHome(t, t.TempDir())
+	stubArgs := writeCodexStub(t, "")
 
 	head := testutil.CommitFile(t, dir, "feat.go", "package x", "feature work")
 	addAgitNote(t, dir, head, testCheckoutNote)
@@ -165,7 +145,7 @@ func TestBridgeDispatchFeed(t *testing.T) {
 		t.Fatalf("Bridge feed failed: %v", err)
 	}
 
-	args := readCodexStubArgs(t, stubDir)
+	args := readCodexStubArgs(t, stubArgs)
 	for _, want := range []string{"exec", "resume", "--last"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("codex stub args missing %q: %s", want, args)
@@ -191,7 +171,7 @@ func TestBridgeDispatchFeedWithoutContext(t *testing.T) {
 
 func TestBridgeDispatchProviderNormalizes(t *testing.T) {
 	testutil.InitRepo(t)
-	stubDir := writeCodexStub(t, `{"intent":"stubbed intent"}`)
+	stubArgs := writeCodexStub(t, `{"intent":"stubbed intent"}`)
 
 	out := captureStdout(t, func() {
 		if err := Bridge([]string{"codex", "provider"}); err != nil {
@@ -206,7 +186,7 @@ func TestBridgeDispatchProviderNormalizes(t *testing.T) {
 		t.Errorf("provider output missing stubbed intent: %s", out)
 	}
 
-	args := readCodexStubArgs(t, stubDir)
+	args := readCodexStubArgs(t, stubArgs)
 	for _, want := range []string{"exec", "resume", "--last", "--output-last-message"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("codex stub args missing %q: %s", want, args)
@@ -268,9 +248,8 @@ func TestActiveBridgeReadsConfig(t *testing.T) {
 
 func TestFeedCheckoutContextOrWarnUsesActiveBridge(t *testing.T) {
 	dir := testutil.InitRepo(t)
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("CODEX_HOME", "")
-	stubDir := writeCodexStub(t, "")
+	testutil.SetHome(t, t.TempDir())
+	stubArgs := writeCodexStub(t, "")
 	testutil.RunGit(t, dir, "config", "agit.bridge", "codex")
 
 	head := testutil.CommitFile(t, dir, "feat.go", "package x", "feature work")
@@ -281,7 +260,7 @@ func TestFeedCheckoutContextOrWarnUsesActiveBridge(t *testing.T) {
 
 	feedCheckoutContextOrWarn()
 
-	args := readCodexStubArgs(t, stubDir)
+	args := readCodexStubArgs(t, stubArgs)
 	if !strings.Contains(args, head) {
 		t.Errorf("active bridge feed missing restored commit %s:\n%s", head, args)
 	}

@@ -10,27 +10,16 @@ import (
 	"github.com/Satari4545/ai-git/internal/testutil"
 )
 
-func writeOpencodeStub(t *testing.T, script string) {
+func writeOpencodeStub(t *testing.T, cli testutil.FakeCLI) {
 	t.Helper()
 
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "opencode"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.FakeCLIOnPath(t, "opencode", cli)
 }
 
 func writeOpencodeArgsStub(t *testing.T, output string) (argsPath string) {
 	t.Helper()
 
-	dir := t.TempDir()
-	argsPath = filepath.Join(dir, "args")
-	script := "#!/bin/sh\nprintf '%s\\0' \"$@\" > " + argsPath + "\nprintf '%s' '" + output + "'\n"
-	if err := os.WriteFile(filepath.Join(dir, "opencode"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return argsPath
+	return testutil.FakeCLIOnPath(t, "opencode", testutil.FakeCLI{Stdout: output})
 }
 
 func TestOpencodeBridgeRegistered(t *testing.T) {
@@ -132,7 +121,7 @@ func TestOpencodeFeedPinnedSession(t *testing.T) {
 		t.Fatalf("Feed failed: %v", err)
 	}
 
-	args := readNulArgs(t, argsPath)
+	args := testutil.ReadFakeCLIArgs(t, argsPath)
 	if len(args) != 4 {
 		t.Fatalf("opencode args = %q, want 4 args", args)
 	}
@@ -172,7 +161,7 @@ func TestOpencodeFeedContinueFallback(t *testing.T) {
 		t.Fatalf("Feed failed: %v", err)
 	}
 
-	args := readNulArgs(t, argsPath)
+	args := testutil.ReadFakeCLIArgs(t, argsPath)
 	if len(args) != 3 {
 		t.Fatalf("opencode args = %q, want 3 args", args)
 	}
@@ -183,7 +172,7 @@ func TestOpencodeFeedContinueFallback(t *testing.T) {
 
 func TestOpencodeFeedReportsOpencodeError(t *testing.T) {
 	dir := testutil.InitRepo(t)
-	writeOpencodeStub(t, "#!/bin/sh\necho 'boom' >&2\nexit 3\n")
+	writeOpencodeStub(t, testutil.FakeCLI{Stderr: "boom\n", ExitCode: 3})
 
 	head := testutil.CommitFile(t, dir, "feat.go", "package x", "feature work")
 	addAgitNote(t, dir, head, testCheckoutNote)
@@ -218,7 +207,7 @@ func TestOpencodeProvide(t *testing.T) {
 		t.Fatalf("Provide failed: %v", err)
 	}
 
-	args := readNulArgs(t, argsPath)
+	args := testutil.ReadFakeCLIArgs(t, argsPath)
 	if len(args) != 2 || args[0] != "run" {
 		t.Fatalf("opencode provide args = %q, want [run <prompt>]", args)
 	}
@@ -237,7 +226,7 @@ func TestOpencodeProvide(t *testing.T) {
 
 func TestOpencodeProvideErrors(t *testing.T) {
 	testutil.InitRepo(t)
-	writeOpencodeStub(t, "#!/bin/sh\nexit 1\n")
+	writeOpencodeStub(t, testutil.FakeCLI{ExitCode: 1})
 
 	b, err := GetBridge("opencode")
 	if err != nil {
@@ -251,7 +240,7 @@ func TestOpencodeProvideErrors(t *testing.T) {
 
 func TestOpencodeProvideWithoutCLI(t *testing.T) {
 	testutil.InitRepo(t)
-	t.Setenv("PATH", pathWithGitOnly(t))
+	t.Setenv("PATH", testutil.GitOnlyPATH(t))
 
 	b, err := GetBridge("opencode")
 	if err != nil {
@@ -278,7 +267,7 @@ func TestActiveBridgeOpencode(t *testing.T) {
 
 func TestMCPInstallOpencode(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	if err := MCPInstall("opencode"); err != nil {
 		t.Fatalf("MCPInstall(opencode) failed: %v", err)
@@ -310,8 +299,8 @@ func TestMCPInstallOpencode(t *testing.T) {
 	if server.Type != "local" {
 		t.Errorf("type = %q, want local", server.Type)
 	}
-	if len(server.Command) != 3 || server.Command[0] != "agit" || server.Command[1] != "mcp" || server.Command[2] != "serve" {
-		t.Errorf("command = %v, want [agit mcp serve]", server.Command)
+	if len(server.Command) != 3 || server.Command[0] != agitMCPCommand() || server.Command[1] != "mcp" || server.Command[2] != "serve" {
+		t.Errorf("command = %v, want [%s mcp serve]", server.Command, agitMCPCommand())
 	}
 	if !server.Enabled {
 		t.Errorf("enabled = false, want true")
@@ -332,7 +321,7 @@ func TestMCPInstallOpencode(t *testing.T) {
 
 func TestMCPInstallOpencodePreservesExisting(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := filepath.Join(home, ".config", "opencode")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -372,7 +361,7 @@ func TestMCPInstallOpencodePreservesExisting(t *testing.T) {
 
 func TestMCPInstallOpencodeRefusesCorrupt(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := filepath.Join(home, ".config", "opencode")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -393,7 +382,7 @@ func TestMCPInstallOpencodeRefusesCorrupt(t *testing.T) {
 
 func TestMCPInstallOpencodeRefusesWrongTypedMcp(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := filepath.Join(home, ".config", "opencode")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -411,7 +400,7 @@ func TestMCPInstallOpencodeRefusesWrongTypedMcp(t *testing.T) {
 
 func TestMCPInstallOpencodePrefersExistingJsonc(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := filepath.Join(home, ".config", "opencode")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -442,7 +431,7 @@ func TestMCPInstallOpencodePrefersExistingJsonc(t *testing.T) {
 }
 
 func TestMCPInstallUnsupportedListsOpencode(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 
 	err := MCPInstall("windsurf")
 	if err == nil || !strings.Contains(err.Error(), "supported: codex, claude, pi, cursor, gemini, opencode") {

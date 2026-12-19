@@ -34,25 +34,18 @@ func TestClaudeCodeBridgeRegistered(t *testing.T) {
 	}
 }
 
-// writeClaudeStub installs a fake `claude` executable on PATH that ignores
+// writeClaudeStub installs a fake `claude` executable on PATH that records
 // its arguments and prints output verbatim.
 func writeClaudeStub(t *testing.T, output string) (argsPath string) {
 	t.Helper()
 
-	dir := t.TempDir()
-	argsPath = filepath.Join(dir, "args")
-	script := "#!/bin/sh\necho \"$@\" > " + argsPath + "\nprintf '%s' '" + output + "'\n"
-	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return argsPath
+	return testutil.FakeCLIOnPath(t, "claude", testutil.FakeCLI{Stdout: output})
 }
 
 func TestClaudeCodeInstall(t *testing.T) {
 	dir := testutil.InitRepo(t)
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	b, err := GetBridge("claude-code")
 	if err != nil {
@@ -98,7 +91,7 @@ func TestClaudeCodeInstall(t *testing.T) {
 func TestClaudeCodeInstallPreservesExistingSettings(t *testing.T) {
 	testutil.InitRepo(t)
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	claudeDir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
@@ -136,7 +129,7 @@ func TestClaudeCodeInstallPreservesExistingSettings(t *testing.T) {
 func TestClaudeCodeInstallRefusesCorruptSettings(t *testing.T) {
 	testutil.InitRepo(t)
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	claudeDir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
@@ -172,11 +165,8 @@ func TestClaudeCodeProvide(t *testing.T) {
 		t.Errorf("Provide did not extract the result JSON: %s", raw)
 	}
 
-	args, err := os.ReadFile(argsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(args), "-p") || !strings.Contains(string(args), "--output-format") {
+	args := strings.Join(testutil.ReadFakeCLIArgs(t, argsPath), " ")
+	if !strings.Contains(args, "-p") || !strings.Contains(args, "--output-format") {
 		t.Errorf("claude was not invoked in print mode: %s", args)
 	}
 }
@@ -302,7 +292,7 @@ func TestActiveBridgeClaudeCode(t *testing.T) {
 func TestClaudeCodeInstallNullSettings(t *testing.T) {
 	testutil.InitRepo(t)
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	claudeDir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
@@ -325,7 +315,7 @@ func TestClaudeCodeInstallNullSettings(t *testing.T) {
 func TestClaudeCodeInstallAllOrNothing(t *testing.T) {
 	testutil.InitRepo(t) // chdirs into the temp repo; git commands below run there
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	claudeDir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {

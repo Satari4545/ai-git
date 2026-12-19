@@ -196,7 +196,7 @@ func TestCheckoutRestoresContextEndToEnd(t *testing.T) {
 	dir := testutil.InitRepo(t)
 	t.Setenv("AGIT_MCP_SILENT", "1")
 	testutil.RunGit(t, dir, "config", "agit.bridge", "codex")
-	stubDir := writeCodexStub(t, "")
+	stubArgs := writeCodexStub(t, "")
 
 	head := testutil.CommitFile(t, dir, "feat.go", "package x", "feature work")
 	addAgitNote(t, dir, head, testCheckoutNote)
@@ -220,7 +220,7 @@ func TestCheckoutRestoresContextEndToEnd(t *testing.T) {
 		t.Errorf("restored commit = %q, want %q", envelope.Commit, head)
 	}
 
-	args := readCodexStubArgs(t, stubDir)
+	args := readCodexStubArgs(t, stubArgs)
 	if !strings.Contains(args, head) {
 		t.Errorf("codex feed missing restored commit %s:\n%s", head, args)
 	}
@@ -376,7 +376,11 @@ func buildAgitBinary(t *testing.T) string {
 		t.Fatal("cannot locate the test source file")
 	}
 	root := filepath.Join(filepath.Dir(file), "..", "..")
-	out := filepath.Join(t.TempDir(), "agit")
+	name := "agit"
+	if runtime.GOOS == "windows" {
+		name += ".exe"
+	}
+	out := filepath.Join(t.TempDir(), name)
 	cmd := exec.Command("go", "build", "-o", out, "./cmd/agit")
 	cmd.Dir = root
 	if combined, err := cmd.CombinedOutput(); err != nil {
@@ -459,12 +463,7 @@ func assertBinaryCheckoutState(t *testing.T, dir, head string) {
 func writeFailingCodexStub(t *testing.T) {
 	t.Helper()
 
-	dir := t.TempDir()
-	script := "#!/bin/sh\necho codex feed failed >&2\nexit 1\n"
-	if err := os.WriteFile(filepath.Join(dir, "codex"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.FakeCLIOnPath(t, "codex", testutil.FakeCLI{Stderr: "codex feed failed\n", ExitCode: 1})
 }
 
 func captureStderr(t *testing.T, fn func()) string {
