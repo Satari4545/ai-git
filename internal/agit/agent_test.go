@@ -238,3 +238,43 @@ func TestFirstNonEmpty(t *testing.T) {
 		t.Errorf("firstNonEmpty = %q, want empty", got)
 	}
 }
+
+// MCP clients start `agit mcp serve` in the session's directory, which can
+// be a subdirectory of the repo, and git runs the post-commit hook from the
+// root: local state must live at the root whatever the working directory.
+func TestAgitStateLivesAtRepoRoot(t *testing.T) {
+	dir := testutil.InitRepo(t)
+	commitWithNote(t, dir, "noted", testCheckoutNote)
+	sub := filepath.Join(dir, "web", "app")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(sub)
+
+	if err := AgentWrite([]string{"--intent", "from a subdirectory"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".agit", "state", "current.json")); err != nil {
+		t.Errorf("context recorded from a subdirectory must be stored at the repo root: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(sub, ".agit")); err == nil {
+		t.Error(".agit/ must not be created inside a subdirectory")
+	}
+	if out := testutil.RunGit(t, dir, "status", "--porcelain", "--untracked-files=all"); out != "" {
+		t.Errorf("root .agit/state must be ignored, git status shows:\n%s", out)
+	}
+
+	t.Chdir(dir)
+	ctx, ok, err := LoadAgentContext()
+	if err != nil || !ok || ctx.IntentSummary != "from a subdirectory" {
+		t.Errorf("context recorded in a subdirectory not visible at the root: %v %v %+v", ok, err, ctx)
+	}
+
+	t.Chdir(sub)
+	if restored, err := RestoreHEADContext(); err != nil || !restored {
+		t.Fatalf("RestoreHEADContext from a subdirectory: %v %v", restored, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".agit", "state", "checkout.json")); err != nil {
+		t.Errorf("checkout context restored from a subdirectory must be stored at the repo root: %v", err)
+	}
+}

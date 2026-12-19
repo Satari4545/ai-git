@@ -45,7 +45,7 @@ type consumedContextMarker struct {
 }
 
 func consumedMarkerPath() string {
-	return filepath.Join(".agit", "state", "consumed.json")
+	return filepath.Join(agitStateDir(), "consumed.json")
 }
 
 func agentContextDigest(raw []byte) string {

@@ -78,7 +78,7 @@ func (claudeCodeBridge) Provide() ([]byte, error) {
 func (claudeCodeBridge) Feed(ctx *RestoredCheckoutContext) error {
 	text := renderClaudeCodeCheckoutContext(ctx)
 
-	path := filepath.Join(".agit", "state", "claude-code-feed.md")
+	path := filepath.Join(agitStateDir(), "claude-code-feed.md")
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}

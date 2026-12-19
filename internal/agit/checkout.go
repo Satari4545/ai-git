@@ -165,7 +165,7 @@ func RestoreHEADContext() (bool, error) {
 		return false, err
 	}
 
-	if err := os.MkdirAll(filepath.Join(".agit", "state"), 0755); err != nil {
+	if err := os.MkdirAll(agitStateDir(), 0755); err != nil {
 		return false, err
 	}
 
@@ -183,7 +183,7 @@ func RestoreHEADContext() (bool, error) {
 // verbs, and the get_context MCP tool can read it whenever context was
 // restored.
 func checkoutStatePath() string {
-	return filepath.Join(".agit", "state", "checkout.json")
+	return filepath.Join(agitStateDir(), "checkout.json")
 }
 
 func LoadCheckoutContextRaw() ([]byte, bool, error) {
