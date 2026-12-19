@@ -72,6 +72,74 @@ func mcpErrorCode(t *testing.T, resp mcpWireResponse) int {
 	return resp.Error.Code
 }
 
+// mcpToolErrorText asserts a tool execution error, which MCP reports as a
+// normal result with isError set (not a JSON-RPC error) so the model can
+// read it, and returns its text.
+func mcpToolErrorText(t *testing.T, resp mcpWireResponse) string {
+	t.Helper()
+	if resp.Error != nil {
+		t.Fatalf("want an isError tool result, got JSON-RPC error %d %q", resp.Error.Code, resp.Error.Message)
+	}
+	var result struct {
+		Content []struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		} `json:"content"`
+		IsError bool `json:"isError"`
+	}
+	if err := json.Unmarshal(resp.Result, &result); err != nil {
+		t.Fatalf("tool result: %v", err)
+	}
+	if !result.IsError || len(result.Content) != 1 || result.Content[0].Type != "text" {
+		t.Fatalf("want one text item with isError true, got %s", resp.Result)
+	}
+	return result.Content[0].Text
+}
+
+func TestMCPPing(t *testing.T) {
+	testutil.InitRepo(t)
+
+	responses := runMCPExchange(t,
+		"{\"jsonrpc\":\"2.0\",\"id\":\"p1\",\"method\":\"ping\"}\n",
+	)
+
+	if len(responses) != 1 {
+		t.Fatalf("want 1 response, got %d", len(responses))
+	}
+	if responses[0].Error != nil || string(responses[0].Result) != "{}" {
+		t.Errorf("ping must get an empty result, got error %v result %s", responses[0].Error, responses[0].Result)
+	}
+	if responses[0].ID != "p1" {
+		t.Errorf("ping id must round-trip, got %v", responses[0].ID)
+	}
+}
+
+func TestMCPInitializeNegotiatesVersion(t *testing.T) {
+	testutil.InitRepo(t)
+
+	cases := map[string]string{
+		"2025-06-18": "2025-06-18",
+		"2025-03-26": "2025-03-26",
+		"2024-11-05": "2024-11-05",
+		"2099-01-01": "2025-06-18",
+		"":           "2025-06-18",
+	}
+	for requested, want := range cases {
+		responses := runMCPExchange(t,
+			"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\""+requested+"\"}}\n",
+		)
+		var result struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		if len(responses) != 1 || json.Unmarshal(responses[0].Result, &result) != nil {
+			t.Fatalf("initialize %q: bad response %+v", requested, responses)
+		}
+		if result.ProtocolVersion != want {
+			t.Errorf("initialize %q: protocolVersion %q, want %q", requested, result.ProtocolVersion, want)
+		}
+	}
+}
+
 func TestMCPMalformedInput(t *testing.T) {
 	testutil.InitRepo(t)
 
@@ -148,8 +216,13 @@ func TestMCPUnknownTool(t *testing.T) {
 	if len(responses) != 1 {
 		t.Fatalf("want 1 response, got %d", len(responses))
 	}
-	if code := mcpErrorCode(t, responses[0]); code != -32601 {
-		t.Errorf("unknown tool: want -32601, got %d", code)
+	// The MCP tools spec answers unknown tools with -32602 (the method,
+	// tools/call, exists).
+	if code := mcpErrorCode(t, responses[0]); code != -32602 {
+		t.Errorf("unknown tool: want -32602, got %d", code)
+	}
+	if !strings.Contains(responses[0].Error.Message, "nope") {
+		t.Errorf("unknown tool error should name the tool, got %q", responses[0].Error.Message)
 	}
 }
 
@@ -167,8 +240,8 @@ func TestMCPToolCallBadParams(t *testing.T) {
 		t.Fatalf("want 4 responses, got %d", len(responses))
 	}
 	for i, resp := range responses {
-		if code := mcpErrorCode(t, resp); code != -32602 && code != -32601 {
-			t.Errorf("case %d: want invalid params -32602 or unknown tool -32601, got %d", i, code)
+		if code := mcpErrorCode(t, resp); code != -32602 {
+			t.Errorf("case %d: want invalid params -32602, got %d", i, code)
 		}
 	}
 }
@@ -190,14 +263,14 @@ func TestMCPGetHistoryBadArgs(t *testing.T) {
 	if code := mcpErrorCode(t, responses[0]); code != -32602 {
 		t.Errorf("string n: want -32602, got %d", code)
 	}
-	if code := mcpErrorCode(t, responses[1]); code != -32000 {
-		t.Errorf("negative n: want -32000, got %d", code)
+	if text := mcpToolErrorText(t, responses[1]); !strings.Contains(text, "positive") {
+		t.Errorf("negative n: tool error should explain the bound, got %q", text)
 	}
 	if responses[2].Error != nil {
 		t.Errorf("huge n: want capped result, got error %v", responses[2].Error)
 	}
-	if code := mcpErrorCode(t, responses[3]); code != -32000 {
-		t.Errorf("bad branch: want -32000, got %d", code)
+	if text := mcpToolErrorText(t, responses[3]); !strings.Contains(text, "no-such-branch") {
+		t.Errorf("bad branch: tool error should name the branch, got %q", text)
 	}
 }
 
@@ -213,11 +286,8 @@ func TestMCPRecordContextMissingIntent(t *testing.T) {
 		t.Fatalf("want 2 responses, got %d", len(responses))
 	}
 	for i, resp := range responses {
-		if code := mcpErrorCode(t, resp); code != -32000 {
-			t.Errorf("case %d: want -32000, got %d", i, code)
-		}
-		if !strings.Contains(resp.Error.Message, "intent") {
-			t.Errorf("case %d: error should mention intent, got %q", i, resp.Error.Message)
+		if text := mcpToolErrorText(t, resp); !strings.Contains(text, "intent") {
+			t.Errorf("case %d: error should mention intent, got %q", i, text)
 		}
 	}
 }
