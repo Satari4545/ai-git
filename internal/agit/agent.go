@@ -291,7 +291,8 @@ func populateGitContext(ctx *AgentContext) {
 	}
 
 	if ctx.BaseCommit == "" {
-		ctx.BaseCommit, _ = gitwrap.OutputQuiet("rev-parse", "HEAD")
+		// Empty before the first commit, not the literal "HEAD".
+		ctx.BaseCommit = resolveRevQuiet("HEAD")
 	}
 }
 
