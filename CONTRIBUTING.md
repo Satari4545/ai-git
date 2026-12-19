@@ -33,6 +33,7 @@ Layout:
 | `internal/testutil/` | Test sandbox, `SetHome`, fake agent CLIs, repo helpers |
 | `scripts/` | npm `postinstall` downloader, local release builder |
 | `.github/actions/agit-context/` | Composite GitHub Action (PR summary and squash carry) |
+| `plugins/agit/`, `.claude-plugin/` | Claude Code plugin and the marketplace file that lists it |
 | `docs/` | Command reference, internals, privacy |
 
 ## Test safety: read this before writing tests

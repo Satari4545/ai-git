@@ -47,6 +47,7 @@ func Doctor() error {
 		{"bridge configured", checkDoctorBridgeConfigured},
 		{"bridge CLI on PATH", checkDoctorBridgeCLI},
 		{"MCP server installed", checkDoctorMCPInstalled},
+		{"Claude Code plugin", checkDoctorClaudeCodePlugin},
 		{"post-commit hook", checkDoctorPostCommitHook},
 		{"commit-msg hook (trailer)", checkDoctorCommitMsgHook},
 		{"local agit notes", checkDoctorLocalNotes},
@@ -130,6 +131,9 @@ func checkDoctorBridgeConfigured() (doctorStatus, string) {
 			b, _ := GetBridge(inferred)
 			return doctorPass, fmt.Sprintf("%s (%s), inferred from agit.contextCommand", b.Name(), b.DisplayName())
 		}
+		if enabled, _ := claudeCodePluginEnabled(); enabled {
+			return doctorPass, "none; the agit Claude Code plugin injects checkout context at session start"
+		}
 		return doctorWarn, "no agent bridge configured, so checkout context is not fed to an agent — run `agit bridge <agent> install` (see `agit bridge list`)"
 	}
 	b, err := GetBridge(name)
@@ -173,6 +177,29 @@ func checkDoctorMCPInstalled() (doctorStatus, string) {
 		return doctorPass, where
 	}
 	return doctorWarn, fmt.Sprintf("agit MCP server not found for %s — run `agit mcp install %s`", b.DisplayName(), mcpInstallTarget(b.Name()))
+}
+
+// checkDoctorClaudeCodePlugin warns when the agit Claude Code plugin is
+// enabled alongside the setup it replaces: the native SessionStart hook
+// from `agit bridge claude-code install` (the plugin's hook then stays
+// silent, so this is a cleanup hint), or an agit MCP server added with
+// `claude mcp add` (its tools can then appear twice).
+func checkDoctorClaudeCodePlugin() (doctorStatus, string) {
+	enabled, where := claudeCodePluginEnabled()
+	if !enabled {
+		return doctorSkip, "agit Claude Code plugin not enabled"
+	}
+	var duplicates []string
+	if claudeCodeNativeHookInstalled() {
+		duplicates = append(duplicates, "the SessionStart hook from `agit bridge claude-code install` is also in ~/.claude/settings.json; the plugin's copy stays silent while it is there (delete that entry to rely on the plugin)")
+	}
+	if path, ok := claudeCodeUserMCPServer(); ok {
+		duplicates = append(duplicates, fmt.Sprintf("an agit MCP server from `claude mcp add` is also in %s, so its tools can appear twice — run `claude mcp remove agit --scope user` to rely on the plugin", path))
+	}
+	if len(duplicates) == 0 {
+		return doctorPass, "enabled in " + where
+	}
+	return doctorWarn, strings.Join(duplicates, "\n       ")
 }
 
 // bridgeMCPInstalled checks, read-only, whether the agit MCP server entry

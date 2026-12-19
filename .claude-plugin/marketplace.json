@@ -1,0 +1,17 @@
+{
+  "name": "ai-git",
+  "description": "ai-git: Git shows what changed; agit records why. Claude Code plugin for the agit CLI.",
+  "owner": {
+    "name": "Satari4545",
+    "url": "https://github.com/Satari4545"
+  },
+  "plugins": [
+    {
+      "name": "agit",
+      "source": "./plugins/agit",
+      "description": "The agit MCP server, restored checkout context at session start, and /agit:why. Needs the agit CLI on PATH (npm install -g agentic-git).",
+      "category": "development",
+      "tags": ["git", "git-notes", "context", "handoff", "mcp"]
+    }
+  ]
+}

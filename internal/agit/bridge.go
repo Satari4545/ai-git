@@ -137,7 +137,7 @@ func BridgeExecutable(name string) (string, error) {
 const bridgeUsage = `usage: agit bridge list
        agit bridge <agent> install|provider|feed
        agit bridge <agent> session set <id>|get|unset|list
-       agit bridge claude-code hook`
+       agit bridge claude-code hook [--plugin]`
 
 // Bridge implements `agit bridge`: generic verbs dispatch through the
 // registry, while agent-specific verbs (codex session) keep working.
@@ -176,7 +176,7 @@ func Bridge(args []string) error {
 
 	// The Claude Code SessionStart hook entry point.
 	if name == "claude-code" && len(args) > 1 && args[1] == "hook" {
-		return claudeCodeHook()
+		return claudeCodeHook(args[2:])
 	}
 
 	b, err := GetBridge(name)

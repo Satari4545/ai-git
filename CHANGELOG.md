@@ -116,6 +116,23 @@
 - `agit context status` and MCP `get_context_status` report
   `activeContextConsumed`, `consumedBy`, and `consumedAt`.
 
+### Claude Code plugin
+
+- This repo is now a Claude Code plugin marketplace:
+  `/plugin marketplace add Satari4545/ai-git`, then
+  `/plugin install agit@ai-git`. The plugin (`plugins/agit`) bundles the agit
+  MCP server, the checkout-context `SessionStart` hook, `/agit:why`, and a
+  skill that has Claude call `get_context_for_files` before editing and
+  `record_context` before committing. It needs `agit` on `PATH`; without it
+  the hook exits 0 with no output.
+- `agit bridge claude-code hook --plugin` is the plugin's hook. It prints
+  nothing while the native hook from `agit bridge claude-code install` is
+  registered, so a session gets the summary once.
+- `agit doctor` has a "Claude Code plugin" check that warns when the plugin
+  is enabled alongside the native hook or an agit server added with
+  `claude mcp add`. "bridge configured" passes without a bridge when the
+  plugin is enabled.
+
 ### Fixes
 
 - Notes sync no longer loses context. `agit init` used to configure

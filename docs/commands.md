@@ -92,7 +92,7 @@ agit bridge <agent> install                   # set agit.contextCommand and agit
 agit bridge <agent> provider                  # ask the agent for context JSON and print it
 agit bridge <agent> feed                      # deliver .agit/state/checkout.json to the agent now
 agit bridge <agent> session set <id>|get|unset|list
-agit bridge claude-code hook                  # entry point of the Claude Code SessionStart hook
+agit bridge claude-code hook [--plugin]       # entry point of the Claude Code SessionStart hook
 ```
 
 Without a bridge, agit never runs an agent CLI: `agit checkout` restores the
@@ -106,7 +106,10 @@ context but feeds nothing.
   contexts), redacted and capped at 8,000 characters to stay under Claude
   Code's 10,000-character hook limit. It prints nothing when no context was
   restored. `claude-code feed` writes the same summary to
-  `.agit/state/claude-code-feed.md`.
+  `.agit/state/claude-code-feed.md`. The [Claude Code plugin](../README.md#claude-code-plugin)
+  runs `claude-code hook --plugin`, which prints nothing while the native
+  hook is registered in `~/.claude/settings.json`, so a session gets the
+  summary once.
 - `session` subcommands work for `codex`, `cursor`, `gemini`, `opencode`, and
   `pi`. `session list` is supported for `codex` and `pi` only.
 - Feed session choice:
@@ -123,9 +126,13 @@ Prints PASS, WARN, FAIL, or SKIP for each of these checks:
 - notes refspec (FAIL while the old `+refs/notes/agit:refs/notes/agit`
   refspec is configured; `agit init` migrates it)
 - `notes.rewriteRef`
-- bridge configured (WARN when none; the next two checks then SKIP)
+- bridge configured (WARN when none, unless the Claude Code plugin is
+  enabled; the next two checks then SKIP)
 - bridge CLI on `PATH`
 - MCP server installed for the active bridge
+- Claude Code plugin (SKIP when not enabled; WARN when the native
+  `SessionStart` hook or an agit server added with `claude mcp add` is
+  also present)
 - post-commit hook
 - commit-msg hook (WARN when the post-commit hook is installed without it, so
   commits get notes but no trailer; SKIP without the post-commit hook)

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	gitwrap "github.com/Satari4545/ai-git/internal/git"
@@ -102,14 +103,27 @@ func claudeCodeContextPrompt() string {
 	return bridgeContextPrompt("claude-code", "Use the current repository state (git status, recent commits, diffs).")
 }
 
-// claudeCodeHook implements `agit bridge claude-code hook`, the command
-// Install registers as a SessionStart hook. Claude Code adds a
+// claudeCodePluginFlag marks the copy of the hook that the agit Claude Code
+// plugin runs (plugins/agit/hooks/hooks.json).
+const claudeCodePluginFlag = "--plugin"
+
+// claudeCodeHook implements `agit bridge claude-code hook [--plugin]`, the
+// command Install registers as a SessionStart hook. Claude Code adds a
 // SessionStart hook's plain-text stdout (exit 0) to the new session's
 // context, so the hook prints the compact Markdown summary of the restored
 // checkout context. It never starts with "{", which Claude Code would
 // parse as hook JSON. With no restored context it stays silent rather than
 // injecting stale text.
-func claudeCodeHook() error {
+//
+// The plugin's copy passes --plugin and stays silent when the native hook
+// is also registered in ~/.claude/settings.json: Claude Code runs a
+// plugin hook and a settings hook separately even when both run the same
+// command, so the session would get the summary twice. Other arguments
+// are ignored, so a newer plugin keeps working with an older agit.
+func claudeCodeHook(args []string) error {
+	if slices.Contains(args, claudeCodePluginFlag) && claudeCodeNativeHookInstalled() {
+		return nil
+	}
 	out, err := renderClaudeCodeHookContext()
 	if err != nil {
 		return err
@@ -320,10 +334,11 @@ func utf16Width(r rune) int {
 const claudeCodeHookCommand = "agit bridge claude-code hook"
 
 // installClaudeCodeSessionStartHook merges the agit hook into the native
-// ~/.claude/settings.json (plugin-defined SessionStart hooks have their
-// context silently dropped upstream, so the native file is the reliable
-// surface). Existing settings are preserved; the install is idempotent.
-// A corrupt settings file is an error, never silently overwritten.
+// ~/.claude/settings.json, which works without the agit plugin (and some
+// Claude Code versions dropped the context of plugin-defined SessionStart
+// hooks); the plugin's copy steps aside while this one is registered.
+// Existing settings are preserved; the install is idempotent. A corrupt
+// settings file is an error, never silently overwritten.
 func installClaudeCodeSessionStartHook() error {
 	path, err := claudeCodeSettingsPath()
 	if err != nil {
@@ -382,6 +397,92 @@ func claudeCodeSettingsPath() (string, error) {
 		return "", fmt.Errorf("cannot locate home directory for Claude Code settings: %w", err)
 	}
 	return filepath.Join(home, ".claude", "settings.json"), nil
+}
+
+// claudeCodeNativeHookInstalled reports whether ~/.claude/settings.json
+// registers the bridge's SessionStart hook. A missing or unreadable file
+// counts as not installed, so the plugin's hook then injects the summary.
+func claudeCodeNativeHookInstalled() bool {
+	path, err := claudeCodeSettingsPath()
+	if err != nil {
+		return false
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	var settings struct {
+		Hooks struct {
+			SessionStart []any `json:"SessionStart"`
+		} `json:"hooks"`
+	}
+	if json.Unmarshal(raw, &settings) != nil {
+		return false
+	}
+	for _, entry := range settings.Hooks.SessionStart {
+		if hookEntryHasCommand(entry, claudeCodeHookCommand) {
+			return true
+		}
+	}
+	return false
+}
+
+// claudeCodePluginName is the name of the agit Claude Code plugin
+// (plugins/agit). Claude Code keys it in enabledPlugins as
+// "agit@<marketplace>".
+const claudeCodePluginName = "agit"
+
+// claudeCodePluginEnabled reports whether the agit Claude Code plugin is
+// enabled, and in which settings file. Local project settings override
+// shared project settings, which override user settings, so the first file
+// that names the plugin decides. Unreadable files are skipped.
+func claudeCodePluginEnabled() (enabled bool, where string) {
+	var paths []string
+	if top, err := gitTopLevel(); err == nil {
+		dir := filepath.Join(filepath.FromSlash(top), ".claude")
+		paths = append(paths, filepath.Join(dir, "settings.local.json"), filepath.Join(dir, "settings.json"))
+	}
+	if path, err := claudeCodeSettingsPath(); err == nil {
+		paths = append(paths, path)
+	}
+	for _, path := range paths {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		var settings struct {
+			EnabledPlugins map[string]any `json:"enabledPlugins"`
+		}
+		if json.Unmarshal(raw, &settings) != nil {
+			continue
+		}
+		named := false
+		for id, on := range settings.EnabledPlugins {
+			if strings.HasPrefix(id, claudeCodePluginName+"@") {
+				named = true
+				if on == true {
+					return true, path
+				}
+			}
+		}
+		if named {
+			return false, path
+		}
+	}
+	return false, ""
+}
+
+// claudeCodeUserMCPServer reports whether ~/.claude.json declares a
+// user-scoped agit MCP server, which `claude mcp add --scope user agit`
+// (the command `agit mcp install claude` prints) writes there.
+func claudeCodeUserMCPServer() (path string, ok bool) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", false
+	}
+	path = filepath.Join(home, ".claude.json")
+	found, _, err := jsonMCPHasAgit(path)
+	return path, err == nil && found
 }
 
 // hookEntryHasCommand reports whether a SessionStart hook entry already

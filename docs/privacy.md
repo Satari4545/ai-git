@@ -145,6 +145,7 @@ Read paths are capped too:
 | Stop fetching others' notes with plain `git fetch` | `git config --unset remote.origin.fetch refs/notes/agit` |
 | Stop handing context to an agent on checkout | `agit config checkout-feed disable`, or `--no-feed-context` for one checkout |
 | Remove the Claude Code session hook | Delete the `agit bridge claude-code hook` entry under `SessionStart` in `~/.claude/settings.json`. |
+| Remove the Claude Code plugin | `/plugin uninstall agit@ai-git` in Claude Code, or `claude plugin uninstall agit@ai-git`. |
 | Remove the note from one commit | `git notes --ref=agit remove <commit>`, then `agit push` (or `git push <remote> refs/notes/agit`) |
 | Remove all local notes | `git update-ref -d refs/notes/agit` |
 | Remove the notes from a remote | `git push <remote> --delete refs/notes/agit` |
