@@ -79,6 +79,19 @@ agit context log -n 5 -- src/
 agit context log --json
 ```
 
+Ask why code is the way it is before changing it (`git blame` for rationale):
+
+```sh
+agit why internal/auth.go            # commits that touched the file (follows renames)
+agit why internal/auth.go:42         # git blame for one line
+agit why internal/auth.go:10-40 -n 3 # git blame for a range, newest 3 commits
+agit why internal/auth.go --json     # stable JSON (schemaVersion agit.why.v0)
+```
+
+`agit why` lists the intent, decisions, risks, and next steps recorded on the
+commits that shaped that code. Commits without AGIT context are skipped. It
+reads local notes only, so run `agit fetch` first to see teammates' context.
+
 Commit with context:
 
 ```sh
@@ -338,6 +351,7 @@ The MCP server exposes:
 - `get_git_state` to let agents inspect branch, HEAD, staged files, unstaged files, and untracked files before recording context.
 - `get_context_status` to let agents inspect active context freshness before committing.
 - `get_history` to browse context attached to past commits on a branch.
+- `get_context_for_files` to read the decisions and risks recorded for files or line ranges (`{"paths": ["internal/auth.go", "cmd/main.go:10-40"], "maxCommits": 10}`) before modifying them. Same JSON as `agit why --json`.
 
 ## Releasing
 

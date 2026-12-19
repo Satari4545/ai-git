@@ -172,6 +172,7 @@ func serveMCP(r io.Reader, w io.Writer) error {
 							},
 						},
 					},
+					whyToolSpec(),
 				},
 			})
 
@@ -212,6 +213,8 @@ func (s *mcpSession) handleToolCall(req MCPRequest) {
 		s.handleGetContextStatus(req.ID)
 	case "get_history":
 		s.handleGetHistory(req.ID, params.Arguments)
+	case "get_context_for_files":
+		s.handleGetContextForFiles(req.ID, params.Arguments)
 	default:
 		s.writeError(req.ID, -32601, "unknown tool")
 	}

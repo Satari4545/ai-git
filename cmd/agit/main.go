@@ -73,6 +73,11 @@ func main() {
 		} else {
 			fmt.Println("usage: agit context status|log [-n N] [--json] [-- <path>...]")
 		}
+	case "why":
+		if err := agit.Why(args); err != nil {
+			fmt.Fprintln(os.Stderr, "agit why error:", err)
+			os.Exit(1)
+		}
 	case "bridge":
 		if err := agit.Bridge(args); err != nil {
 			fmt.Fprintln(os.Stderr, "agit bridge error:", err)
@@ -139,6 +144,7 @@ Usage:
   agit checkout [--feed-context|--no-feed-context] [git checkout args...]
   agit context status
   agit context log [-n N] [--json] [-- <path>...]
+  agit why <path>[:<line>|:<start>-<end>]... [-n N] [--json]
   agit bridge list
   agit bridge <agent> install
   agit bridge <agent> session set <id>|get|unset|list
@@ -161,6 +167,7 @@ Commands:
   checkout            Checkout a branch and restore AGIT context from HEAD.
   context status      Show active agent context and Git state.
   context log         Show AGIT context notes attached to recent commits.
+  why                 Show the recorded decisions and risks behind a file or line range.
   bridge              Configure provider bridges for coding agents.
   config              Configure AGIT behavior for this repo.
   push                Push Git commits, then push AGIT Git notes.
