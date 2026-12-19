@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Context retrieval
+
+- `agit why <path>[:<line>|:<start>-<end>] [-n N] [--json]` shows the
+  intent, decisions, risks, and next steps recorded on the commits that
+  shaped a file (via `git log --follow`) or a line range (via `git blame`),
+  newest first. Commits without AGIT context are skipped; `--json` emits a
+  stable `agit.why.v0` schema.
+- MCP tool `get_context_for_files` returns the same JSON for a list of paths
+  so agents can check recorded rationale before modifying code.
+
 ## v0.2.0 (2026-10-02)
 
 First release with the full bridge lineup and handoff UX.
