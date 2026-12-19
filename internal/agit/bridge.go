@@ -2,10 +2,10 @@ package agit
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"sort"
 	"strings"
@@ -296,7 +296,10 @@ func runBridgeFeed(b AgentBridge, args []string, extraEnv []string) error {
 		return err
 	}
 
-	cmd := exec.Command(executable, args...)
+	cmd, err := agentCommand(context.Background(), executable, args...)
+	if err != nil {
+		return fmt.Errorf("%s checkout feed failed: %w", b.DisplayName(), err)
+	}
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
@@ -325,8 +328,11 @@ func runBridgeProvide(b AgentBridge, args []string, extraEnv []string) ([]byte, 
 		return nil, err
 	}
 
+	cmd, err := agentCommand(context.Background(), executable, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s context bridge failed: %w", b.DisplayName(), err)
+	}
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(executable, args...)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if len(extraEnv) > 0 {

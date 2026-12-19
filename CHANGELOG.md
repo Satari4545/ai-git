@@ -87,6 +87,26 @@
   `-sm msg`, `-amsg`, `-sF file`). It no longer appends the agent's suggested
   message as a second paragraph to a message given that way. It also no
   longer adds `-m` next to `-F`/`-C`/`-c`, which git rejects.
+- Windows: agent CLIs installed by npm (`codex.cmd`, `claude.cmd`,
+  `gemini.cmd`, `opencode.cmd`, `pi.cmd`) now receive commit-time provider
+  prompts and checkout feed prompts intact. Before, Windows ran these
+  batch-file shims through `cmd.exe`, which cut every prompt at its first
+  newline. The feed then sent only its one-line preamble with none of the
+  restored context, and still reported success. agit now reads the npm shim
+  and runs the `node.exe` script behind it directly. It understands the
+  current npm layout and the older npm, yarn and pnpm layout. A batch file it
+  cannot resolve is still run for plain arguments, but never for a prompt or
+  any argument `cmd.exe` would interpret. In that case the feed fails with a
+  warning and the checkout still succeeds.
+- **Security (Windows):** passing arguments through `cmd.exe` let `&`, `|`,
+  `<`, `>`, `^`, `%VAR%` and quotes in them run as commands. Feed prompts
+  carry context from Git notes, which teammates can write and push. A
+  single-line argument such as `"&echo PWNED>marker&"` ran its embedded
+  command in tests. Released feed prompts were not exploitable through note
+  text only by accident: the note sits after the first newline, where
+  `cmd.exe` stopped reading, and Go's JSON encoder escapes `&`, `<` and `>`.
+  `%`, `^` and `|` were not escaped. Agent arguments no longer pass through
+  `cmd.exe` at all, except plain ones as described above.
 
 ## v0.2.0 (2026-10-02)
 

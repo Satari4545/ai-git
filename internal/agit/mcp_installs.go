@@ -212,7 +212,10 @@ func runPiMCPAdd() error {
 	fmt.Printf("Running: %s %s\n", piExecutable(), quoteShellArgs(args))
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, piExecutable(), args...)
+	cmd, err := agentCommand(ctx, piExecutable(), args...)
+	if err != nil {
+		return err
+	}
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = strings.NewReader("")

@@ -2,6 +2,7 @@ package agit
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,7 +83,10 @@ func askCodexForContext() ([]byte, error) {
 	}
 	cmdArgs = append(cmdArgs, "--output-last-message", tmpPath, codexContextPrompt())
 
-	cmd := exec.Command(codexExecutable(), cmdArgs...)
+	cmd, err := agentCommand(context.Background(), codexExecutable(), cmdArgs...)
+	if err != nil {
+		return nil, fmt.Errorf("Codex context bridge failed: %w", err)
+	}
 	cmd.Env = append(os.Environ(), "AGIT_CODEX_CONTEXT_PROVIDER=1")
 
 	var stderr bytes.Buffer
