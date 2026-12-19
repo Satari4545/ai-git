@@ -70,7 +70,7 @@ func setupHealthyDoctorRepo(t *testing.T) string {
 	testutil.RunGit(t, dir, "commit", "--allow-empty", "-m", "test")
 	sha := strings.TrimSpace(testutil.RunGit(t, dir, "rev-parse", "HEAD"))
 	testutil.RunGit(t, dir, "update-ref", NotesRef, sha)
-	installTestPostCommitHook(t)
+	installTestHooks(t)
 
 	stateDir := filepath.Join(dir, ".agit", "state")
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {

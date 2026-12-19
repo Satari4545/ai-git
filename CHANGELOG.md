@@ -37,17 +37,30 @@
 
 ### Plain `git commit` capture
 
-- `agit hooks install|uninstall|status` manages a `post-commit` hook
-  (honors `core.hooksPath` and worktrees). An existing sh hook gets a
-  delimited `# >>> agit >>>` block. agit refuses to edit hooks in other
-  languages. Uninstall removes only what agit added.
-- The hook runs `agit hook post-commit`. After a plain `git commit`, it
-  attaches fresh, unused agent context to `HEAD` as an AGIT note (no trailer,
-  no amend, no provider call). The hook never fails the commit. Commits made
-  by `agit commit` are skipped (`AGIT_COMMIT_IN_PROGRESS`).
+- `agit hooks install|uninstall|status` manages a `post-commit` and a
+  `commit-msg` hook (honors `core.hooksPath` and worktrees). An existing sh
+  hook gets a delimited `# >>> agit >>>` block. agit refuses to edit hooks in
+  other languages, and still installs the other hook. Uninstall removes only
+  what agit added.
+- The `post-commit` hook runs `agit hook post-commit`. After a plain
+  `git commit`, it attaches fresh, unused agent context to `HEAD` as an AGIT
+  note (no amend, no provider call). The hooks never fail the commit. Commits
+  made by `agit commit` are skipped (`AGIT_COMMIT_IN_PROGRESS`).
+- The `commit-msg` hook (`agit hook commit-msg`) gives those commits the
+  `Agit-Context-ID` trailer `agit commit` adds, so an unpushed note shows up
+  as missing instead of the commit looking context-free. It computes the note
+  before the commit exists and saves it to `.agit/state/pending-note.json`;
+  `post-commit` attaches exactly that note, and only to a commit carrying its
+  trailer and tree, so the trailer always names the attached note. It adds no
+  trailer when there is no fresh, unused context, when the message is empty
+  (the commit still aborts) or already has a trailer, or during a merge or
+  rebase. A note left by an aborted commit is discarded. With `--no-verify`
+  git skips `commit-msg`, and `post-commit` attaches the note without a
+  trailer.
 - Notes record `attachedBy` (`agit-commit` or `post-commit-hook`).
-- `agit init` suggests installing the hook. `agit doctor` warns when it is
-  missing.
+- `agit init` suggests installing the hooks. `agit doctor` warns when the
+  `post-commit` hook is missing, and when it is installed without the
+  `commit-msg` hook.
 
 ### Context consumption
 

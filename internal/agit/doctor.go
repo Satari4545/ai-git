@@ -48,6 +48,7 @@ func Doctor() error {
 		{"bridge CLI on PATH", checkDoctorBridgeCLI},
 		{"MCP server installed", checkDoctorMCPInstalled},
 		{"post-commit hook", checkDoctorPostCommitHook},
+		{"commit-msg hook (trailer)", checkDoctorCommitMsgHook},
 		{"local agit notes", checkDoctorLocalNotes},
 		{"restored checkout context", checkDoctorCheckoutContext},
 	}

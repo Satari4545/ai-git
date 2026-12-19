@@ -101,11 +101,13 @@ func main() {
 			os.Exit(1)
 		}
 	case "hook":
-		// `agit hook post-commit` is run by the installed hook and always
-		// exits 0 so it can never fail a commit. Anything else is git's
-		// own `git hook` command.
+		// `agit hook post-commit` and `agit hook commit-msg <file>` are
+		// run by the installed hooks and always exit 0 so they can never
+		// fail a commit. Anything else is git's own `git hook` command.
 		if len(args) > 0 && args[0] == "post-commit" {
 			agit.HookPostCommit()
+		} else if len(args) > 0 && args[0] == "commit-msg" {
+			agit.HookCommitMsg(args[1:])
 		} else if err := gitwrap.RunPassthrough(os.Args[1:]...); err != nil {
 			os.Exit(1)
 		}
@@ -205,13 +207,14 @@ Agents and config:
   agit bridge <agent> install   Use the agent as context provider and checkout feed.
   agit bridge <agent> session set <id>|get|unset|list
                                 Pin or list the agent session bridges target.
-  agit hooks uninstall|status   Remove or inspect the post-commit hook.
+  agit hooks uninstall|status   Remove or inspect the commit hooks.
   agit config checkout-feed enable|disable|prompt|status
   agit config context-provider set <command>|get|unset
   agit config context-timeout <seconds>
   agit config redact on|off|status
   agit mcp serve                Run the agit MCP stdio server (agents start it).
-  agit hook post-commit         Run by the installed hook; never fails the commit.
+  agit hook post-commit|commit-msg
+                                Run by the installed hooks; never fail the commit.
   agit version                  Print the agit version.
 
 Any other command is passed through to git (agit status, agit log, ...).`)

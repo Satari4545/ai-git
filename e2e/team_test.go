@@ -79,6 +79,9 @@ func TestTeamHandoff(t *testing.T) {
 	if got := str(t, n1, "attachedBy"); got != "post-commit-hook" {
 		t.Errorf("hook note attachedBy = %q", got)
 	}
+	if got, want := str(t, n1, "contextID"), alice.trailerID(a, c1); got != want {
+		t.Errorf("hook note contextID %s != the trailer commit-msg added %s", got, want)
+	}
 	if got := str(t, n1, "agentContext", "intentSummary"); got != "Add session store" {
 		t.Errorf("hook note intent = %q", got)
 	}

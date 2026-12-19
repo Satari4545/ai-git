@@ -176,6 +176,16 @@ func amendsConsumingCommit(commitArgs []string, marker *consumedContextMarker) b
 // attachedBy naming the path that wrote it. force overwrites an existing
 // note; the hook never forces.
 func attachContextNote(commit, contextID string, logicState []byte, agentCtx *AgentContext, attachedBy string, force bool) error {
+	noteBytes, err := buildContextNote(contextID, logicState, agentCtx, attachedBy)
+	if err != nil {
+		return err
+	}
+	return writeNote(commit, noteBytes, force)
+}
+
+// buildContextNote serializes the note attachContextNote writes. The
+// commit-msg hook builds it ahead of the commit (see hooktrailer.go).
+func buildContextNote(contextID string, logicState []byte, agentCtx *AgentContext, attachedBy string) ([]byte, error) {
 	notePayload := map[string]any{
 		"contextID":  contextID,
 		"logicState": json.RawMessage(logicState),
@@ -186,12 +196,11 @@ func attachContextNote(commit, contextID string, logicState []byte, agentCtx *Ag
 	if attachedBy != "" {
 		notePayload["attachedBy"] = attachedBy
 	}
+	return json.MarshalIndent(notePayload, "", "  ")
+}
 
-	noteBytes, err := json.MarshalIndent(notePayload, "", "  ")
-	if err != nil {
-		return err
-	}
-
+// writeNote stores noteBytes as commit's AGIT note.
+func writeNote(commit string, noteBytes []byte, force bool) error {
 	tmp, err := os.CreateTemp("", "agit-note-*.json")
 	if err != nil {
 		return err
