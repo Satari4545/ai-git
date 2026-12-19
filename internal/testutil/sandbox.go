@@ -24,6 +24,19 @@ const sandboxEnv = "AGIT_TEST_SANDBOX"
 // sandboxDir is the sandbox directory of the running Main.
 var sandboxDir string
 
+// SandboxDir returns the sandbox directory of the running Main, for files
+// that must outlive one test but not the test run, such as a binary built
+// once for every test. Main removes it when the tests finish. It fails the
+// test when the package does not use Main as its TestMain.
+func SandboxDir(t *testing.T) string {
+	t.Helper()
+
+	if sandboxDir == "" {
+		t.Fatal("testutil.SandboxDir needs testutil.Main as the package TestMain")
+	}
+	return sandboxDir
+}
+
 // Main is the TestMain for packages whose code can reach the user's home
 // directory or run agent CLIs:
 //
