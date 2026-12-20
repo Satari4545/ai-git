@@ -92,6 +92,24 @@ func TestHasCommitMessage(t *testing.T) {
 		{[]string{"--message"}, false},
 		{[]string{"--amend"}, false},
 		{nil, false},
+		// Clustered short options, parsed like git's parse-options.
+		{[]string{"-am", "msg"}, true},
+		{[]string{"-sm", "msg"}, true},
+		{[]string{"-amsg"}, true},
+		{[]string{"-asm", "msg"}, true},
+		{[]string{"-am"}, false},
+		{[]string{"-as"}, false},
+		{[]string{"-q", "-a", "-m", "msg"}, true},
+		// -u and -S take the rest of their cluster as an optional value.
+		{[]string{"-uno", "file"}, false},
+		{[]string{"-um", "msg"}, false},
+		// Values of other options are not mistaken for -m.
+		{[]string{"--author", "-m x", "--amend"}, false},
+		{[]string{"--date=-m", "--amend"}, false},
+		{[]string{"-C", "-m"}, false},
+		{[]string{"-Fm"}, false},
+		// Nothing after -- is an option.
+		{[]string{"--", "-m", "msg"}, false},
 	}
 
 	for _, tt := range tests {
@@ -112,6 +130,11 @@ func TestHasCommitMessageFile(t *testing.T) {
 		{[]string{"--file=file"}, true},
 		{[]string{"-F"}, false},
 		{nil, false},
+		{[]string{"-aF", "file"}, true},
+		{[]string{"-sFfile"}, true},
+		{[]string{"-amF", "file"}, false},
+		{[]string{"-m", "-F"}, false},
+		{[]string{"--", "-F", "file"}, false},
 	}
 
 	for _, tt := range tests {
@@ -168,6 +191,12 @@ func TestExtractCommitMessage(t *testing.T) {
 		{[]string{"--message=yo"}, "yo"},
 		{[]string{"--amend"}, ""},
 		{nil, ""},
+		{[]string{"-am", "all tracked"}, "all tracked"},
+		{[]string{"-sm", "signed"}, "signed"},
+		{[]string{"-amsg"}, "sg"},
+		{[]string{"-asmhello world"}, "hello world"},
+		{[]string{"-a", "-m", "first", "-m", "second"}, "first"},
+		{[]string{"--author", "A <a@x>", "-m", "after author"}, "after author"},
 	}
 
 	for _, tt := range tests {
@@ -238,5 +267,55 @@ func TestCommitAttachesTrailerAndNote(t *testing.T) {
 	}
 	if delta.AgentThinking.IntentSummary != "ship feature" {
 		t.Errorf("note intent = %q, want %q", delta.AgentThinking.IntentSummary, "ship feature")
+	}
+}
+
+// The logicState is part of the note, so it gets the same redaction as
+// agentContext, and the trailer still matches the stored (redacted) note.
+func TestCommitRedactsLogicState(t *testing.T) {
+	t.Setenv("AGIT_CONTEXT_COMMAND", "")
+	secret := "sk-abcdefghijklmnopqrstuvwxyz123456"
+	t.Setenv("AGIT_SYSTEM_PROMPT", "agent key "+secret)
+
+	dir := testutil.InitRepo(t)
+	testutil.StageFile(t, dir, "feat.go", "package feat\n")
+
+	if err := Commit([]string{"--quiet", "--allow-missing-context", "--intent", "rotate password=hunter2", "-m", "rotate credentials"}); err != nil {
+		t.Fatalf("Commit failed: %v", err)
+	}
+
+	head := strings.TrimSpace(testutil.RunGit(t, dir, "rev-parse", "HEAD"))
+	noteRaw := testutil.RunGit(t, dir, "notes", "--ref=agit", "show", head)
+	for _, leaked := range []string{secret, "hunter2"} {
+		if strings.Contains(noteRaw, leaked) {
+			t.Errorf("note leaks %q:\n%s", leaked, noteRaw)
+		}
+	}
+
+	var note struct {
+		ContextID  string          `json:"contextID"`
+		LogicState json.RawMessage `json:"logicState"`
+	}
+	if err := json.Unmarshal([]byte(noteRaw), &note); err != nil {
+		t.Fatalf("note on HEAD is not valid JSON: %v", err)
+	}
+	var delta state.LogicDelta
+	if err := json.Unmarshal(note.LogicState, &delta); err != nil {
+		t.Fatalf("note logicState is not a valid logic delta: %v", err)
+	}
+	if !strings.Contains(delta.AgentThinking.IntentSummary, redactToken) || !strings.Contains(delta.MCP.SystemPrompt, redactToken) {
+		t.Errorf("logicState not redacted: intent %q, systemPrompt %q", delta.AgentThinking.IntentSummary, delta.MCP.SystemPrompt)
+	}
+	raw, err := json.Marshal(&delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	want := "ctx_sha256:" + hex.EncodeToString(sum[:])
+	if note.ContextID != want {
+		t.Errorf("note contextID %q != sha256 of the redacted logicState (%q)", note.ContextID, want)
+	}
+	if msg := testutil.RunGit(t, dir, "log", "-1", "--format=%B"); !strings.Contains(msg, "Agit-Context-ID: "+want) {
+		t.Errorf("commit trailer does not carry the redacted logicState's ID %s:\n%s", want, msg)
 	}
 }

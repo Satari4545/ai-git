@@ -3,6 +3,7 @@ package agit
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,9 @@ type RestoredCheckoutContext struct {
 	Branch        string          `json:"branch,omitempty"`
 	RestoredAt    string          `json:"restoredAt"`
 	Note          json.RawMessage `json:"note"`
+	// NoteRef is set when the note came from a remote-tracking notes ref
+	// (a teammate's context fetched by plain `git fetch`, not merged yet).
+	NoteRef string `json:"noteRef,omitempty"`
 }
 
 func Checkout(args []string) error {
@@ -27,18 +31,22 @@ func Checkout(args []string) error {
 		return err
 	}
 
-	restored, err := RestoreHEADContext()
+	restored, ref, err := restoreHEADContext()
 	if err != nil {
 		return err
 	}
 
 	if restored {
-		fmt.Println("agit: restored checkout context from HEAD")
+		if ref != NotesRef {
+			fmt.Printf("agit: restored checkout context from HEAD (from %s; `agit fetch` merges it into your notes)\n", ref)
+		} else {
+			fmt.Println("agit: restored checkout context from HEAD")
+		}
 		// Restore and feed are decoupled: the restored context stays in
 		// checkout.json no matter the feed decision, so get_context and
 		// agent hooks keep working even when the feed is skipped.
 		if ShouldFeedCheckoutContext(feedOverride) {
-			feedCheckoutContextOrWarn()
+			feedCheckoutContextOrWarn(feedOverride == "enabled")
 		}
 	} else {
 		fmt.Println("agit: no AGIT context note found on HEAD")
@@ -68,8 +76,9 @@ func stripCheckoutAgitArgs(args []string) ([]string, string) {
 // ShouldFeedCheckoutContext decides whether the restored checkout context
 // is fed into the active agent bridge. Explicit flags win, then the
 // agit.checkoutFeed config. The prompt only appears when it was explicitly
-// configured and stdin is a terminal: auto mode never reads stdin, so
-// scripted, piped, and agent-driven checkouts cannot hang or fail on it.
+// configured, stdin is a terminal, and a bridge is configured to feed:
+// auto mode never reads stdin, so scripted, piped, and agent-driven
+// checkouts cannot hang or fail on it.
 func ShouldFeedCheckoutContext(feedOverride string) bool {
 	switch feedOverride {
 	case "enabled":
@@ -84,7 +93,15 @@ func ShouldFeedCheckoutContext(feedOverride string) bool {
 	case "disabled":
 		return false
 	case "prompt":
-		return stdinIsTTY() && promptForCheckoutFeed()
+		if !stdinIsTTY() {
+			return false
+		}
+		b, err := ActiveBridge()
+		if err != nil {
+			// No agent to feed: asking would offer a no-op.
+			return false
+		}
+		return promptForCheckoutFeed(b.DisplayName())
 	default:
 		return false
 	}
@@ -98,11 +115,7 @@ func stdinIsTTY() bool {
 	return fi.Mode()&os.ModeCharDevice != 0
 }
 
-func promptForCheckoutFeed() bool {
-	name := "your agent"
-	if b, err := ActiveBridge(); err == nil {
-		name = b.DisplayName()
-	}
+func promptForCheckoutFeed(name string) bool {
 	fmt.Printf("Feed restored AGIT context to %s? [y/N] ", name)
 
 	reader := bufio.NewReader(os.Stdin)
@@ -116,12 +129,21 @@ func promptForCheckoutFeed() bool {
 }
 
 // feedCheckoutContextOrWarn delivers the restored checkout context to the
-// configured agent bridge when one resolves. With no bridge it skips
-// silently; a failed feed is a stderr warning, never a checkout failure,
-// because the restored state remains readable via get_context regardless.
-func feedCheckoutContextOrWarn() {
+// configured agent bridge. With no bridge configured it skips silently,
+// so agit never runs an agent CLI (a model call) the user did not set up;
+// explicit is --feed-context, which gets a one-line hint instead. An
+// invalid bridge or a failed feed is a stderr warning, never a checkout
+// failure, because the restored state remains readable via get_context.
+func feedCheckoutContextOrWarn(explicit bool) {
 	b, err := ActiveBridge()
+	if errors.Is(err, ErrNoBridgeConfigured) {
+		if explicit {
+			fmt.Fprintf(os.Stderr, "agit: checkout context not fed: %v\n", err)
+		}
+		return
+	}
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "agit: warning: could not feed checkout context: %v\n", err)
 		return
 	}
 	if err := feedViaBridge(b); err != nil {
@@ -130,22 +152,32 @@ func feedCheckoutContextOrWarn() {
 }
 
 func RestoreHEADContext() (bool, error) {
+	restored, _, err := restoreHEADContext()
+	return restored, err
+}
+
+// restoreHEADContext also reports the notes ref the note came from: the
+// local ref, or a remote-tracking ref when only a plain `git fetch` brought
+// the context in.
+func restoreHEADContext() (bool, string, error) {
 	head, err := gitwrap.OutputQuiet("rev-parse", "HEAD")
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 
-	note, err := gitwrap.OutputQuiet("notes", "--ref=agit", "show", head)
-	if err != nil || note == "" {
+	note, ref, ok := new(agitNotesReader).raw(head)
+	if !ok {
 		// No note: clear any stale restored state so later reads
 		// (manual feed verbs, agent hooks) never see a previous checkout.
 		_ = os.Remove(checkoutStatePath())
-		return false, nil
+		return false, "", nil
 	}
 
-	var rawNote json.RawMessage
-	if err := json.Unmarshal([]byte(note), &rawNote); err != nil {
-		return false, fmt.Errorf("invalid AGIT note on HEAD: %w", err)
+	// Tolerant of concatenated notes (rebase squash/fixup with
+	// notes.rewriteRef): they restore as one merged logical note.
+	rawNote, err := parseAgitNote([]byte(note))
+	if err != nil {
+		return false, "", fmt.Errorf("invalid AGIT note on HEAD: %w", err)
 	}
 
 	branch, _ := gitwrap.OutputQuiet("branch", "--show-current")
@@ -157,22 +189,25 @@ func RestoreHEADContext() (bool, error) {
 		RestoredAt:    time.Now().UTC().Format(time.RFC3339),
 		Note:          rawNote,
 	}
+	if ref != NotesRef {
+		restored.NoteRef = ref
+	}
 
 	raw, err := json.MarshalIndent(restored, "", "  ")
 	if err != nil {
-		return false, err
+		return false, "", err
 	}
 
-	if err := os.MkdirAll(filepath.Join(".agit", "state"), 0755); err != nil {
-		return false, err
+	if err := os.MkdirAll(agitStateDir(), 0755); err != nil {
+		return false, "", err
 	}
 
 	path := checkoutStatePath()
 	if err := os.WriteFile(path, raw, 0644); err != nil {
-		return false, err
+		return false, "", err
 	}
 
-	return true, nil
+	return true, ref, nil
 }
 
 // checkoutStatePath is the well-known location of the restored checkout
@@ -181,7 +216,7 @@ func RestoreHEADContext() (bool, error) {
 // verbs, and the get_context MCP tool can read it whenever context was
 // restored.
 func checkoutStatePath() string {
-	return filepath.Join(".agit", "state", "checkout.json")
+	return filepath.Join(agitStateDir(), "checkout.json")
 }
 
 func LoadCheckoutContextRaw() ([]byte, bool, error) {
@@ -228,6 +263,7 @@ func PrintCheckoutContext() error {
 		return nil
 	}
 
-	fmt.Println(string(raw))
+	// The same redacted view MCP get_context returns.
+	fmt.Println(string(redactJSONStrings(raw)))
 	return nil
 }

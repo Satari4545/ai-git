@@ -18,6 +18,9 @@ const (
 	doctorPass doctorStatus = "PASS"
 	doctorWarn doctorStatus = "WARN"
 	doctorFail doctorStatus = "FAIL"
+	// doctorSkip marks a check that does not apply to this setup, such as
+	// per-bridge checks when no bridge is configured. It never fails.
+	doctorSkip doctorStatus = "SKIP"
 )
 
 type doctorCheck struct {
@@ -27,9 +30,9 @@ type doctorCheck struct {
 
 var errDoctorFailed = errors.New("one or more doctor checks failed")
 
-// Doctor runs the setup checklist and prints PASS/WARN/FAIL per item with a
-// one-line remediation hint. It exits 0 when nothing FAILs; WARN covers
-// degraded-but-working setups. Without a git repo the remaining checks
+// Doctor runs the setup checklist and prints PASS/WARN/FAIL/SKIP per item
+// with a one-line remediation hint. It exits 0 when nothing FAILs; WARN
+// covers degraded-but-working setups. Without a git repo the remaining checks
 // cannot run, so that check gates the rest.
 func Doctor() error {
 	status, detail := checkDoctorGitRepo()
@@ -40,9 +43,13 @@ func Doctor() error {
 
 	checks := []doctorCheck{
 		{"agit init (notes refspec)", checkDoctorNotesRefspec},
+		{"notes survive amend/rebase", checkDoctorNotesRewriteRef},
 		{"bridge configured", checkDoctorBridgeConfigured},
 		{"bridge CLI on PATH", checkDoctorBridgeCLI},
 		{"MCP server installed", checkDoctorMCPInstalled},
+		{"Claude Code plugin", checkDoctorClaudeCodePlugin},
+		{"post-commit hook", checkDoctorPostCommitHook},
+		{"commit-msg hook (trailer)", checkDoctorCommitMsgHook},
 		{"local agit notes", checkDoctorLocalNotes},
 		{"restored checkout context", checkDoctorCheckoutContext},
 	}
@@ -74,25 +81,60 @@ func checkDoctorGitRepo() (doctorStatus, string) {
 	return doctorFail, "not in a git repo — run `agit init` (it runs git init for you)"
 }
 
+// checkDoctorNotesRefspec fails on the legacy forced refspec (plain
+// `git fetch`/`git pull` silently drop unpushed context) and warns when a
+// remote lacks the tracking refspec or another refspec writes straight into
+// refs/notes/agit.
 func checkDoctorNotesRefspec() (doctorStatus, string) {
 	remotes, _ := gitwrap.OutputQuiet("remote")
-	if strings.TrimSpace(remotes) == "" {
+	names := strings.Fields(remotes)
+	if len(names) == 0 {
 		return doctorPass, "no remotes configured; `agit fetch`/`agit push` sync notes explicitly"
 	}
-	fetch, _ := gitwrap.OutputQuiet("config", "--get-regexp", `^remote\..*\.fetch$`)
-	for _, line := range strings.Split(fetch, "\n") {
-		if strings.Contains(line, NotesRef) {
-			return doctorPass, ""
+	status := doctorPass
+	var problems []string
+	worsen := func(s doctorStatus) {
+		if s == doctorFail || status == doctorPass {
+			status = s
 		}
 	}
-	return doctorWarn, "plain `git fetch` will skip agit notes — run `agit init` to add the notes refspec"
+	for _, name := range names {
+		report := inspectNotesRefspecs(name, remoteFetchRefspecs(name))
+		switch {
+		case report.legacy:
+			worsen(doctorFail)
+			problems = append(problems, fmt.Sprintf("'%s' force-fetches %s over your local notes, so plain `git fetch`/`git pull` drop unpushed context — run `agit init` to migrate it", name, NotesRef))
+		case !report.tracking:
+			worsen(doctorWarn)
+			problems = append(problems, fmt.Sprintf("plain `git fetch` from '%s' skips agit notes — run `agit init` to add the notes refspec", name))
+		}
+		for _, spec := range report.direct {
+			worsen(doctorWarn)
+			problems = append(problems, fmt.Sprintf("'%s' refspec %q fetches straight into %s and can overwrite unpushed notes — fetch into %s instead", name, spec, NotesRef, notesTrackingPrefix+name+"/"))
+		}
+	}
+	return status, strings.Join(problems, "\n       ")
+}
+
+func checkDoctorNotesRewriteRef() (doctorStatus, string) {
+	if notesRewriteRefConfigured() {
+		return doctorPass, ""
+	}
+	return doctorWarn, "`git commit --amend`/`git rebase` will drop agit notes — run `agit init` to set notes.rewriteRef"
 }
 
 func checkDoctorBridgeConfigured() (doctorStatus, string) {
 	name, _ := gitwrap.OutputQuiet("config", "--get", "agit.bridge")
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return doctorWarn, "agit.bridge not set (defaults to codex) — run `agit bridge <agent> install` to select your agent"
+		if inferred := bridgeFromContextCommand(); inferred != "" {
+			b, _ := GetBridge(inferred)
+			return doctorPass, fmt.Sprintf("%s (%s), inferred from agit.contextCommand", b.Name(), b.DisplayName())
+		}
+		if enabled, _ := claudeCodePluginEnabled(); enabled {
+			return doctorPass, "none; the agit Claude Code plugin injects checkout context at session start"
+		}
+		return doctorWarn, "no agent bridge configured, so checkout context is not fed to an agent — run `agit bridge <agent> install` (see `agit bridge list`)"
 	}
 	b, err := GetBridge(name)
 	if err != nil {
@@ -103,6 +145,9 @@ func checkDoctorBridgeConfigured() (doctorStatus, string) {
 
 func checkDoctorBridgeCLI() (doctorStatus, string) {
 	b, err := ActiveBridge()
+	if errors.Is(err, ErrNoBridgeConfigured) {
+		return doctorSkip, "no agent bridge configured"
+	}
 	if err != nil {
 		return doctorFail, err.Error()
 	}
@@ -118,6 +163,9 @@ func checkDoctorBridgeCLI() (doctorStatus, string) {
 
 func checkDoctorMCPInstalled() (doctorStatus, string) {
 	b, err := ActiveBridge()
+	if errors.Is(err, ErrNoBridgeConfigured) {
+		return doctorSkip, "no agent bridge configured; `agit mcp install <agent>` works without one"
+	}
 	if err != nil {
 		return doctorFail, err.Error()
 	}
@@ -129,6 +177,29 @@ func checkDoctorMCPInstalled() (doctorStatus, string) {
 		return doctorPass, where
 	}
 	return doctorWarn, fmt.Sprintf("agit MCP server not found for %s — run `agit mcp install %s`", b.DisplayName(), mcpInstallTarget(b.Name()))
+}
+
+// checkDoctorClaudeCodePlugin warns when the agit Claude Code plugin is
+// enabled alongside the setup it replaces: the native SessionStart hook
+// from `agit bridge claude-code install` (the plugin's hook then stays
+// silent, so this is a cleanup hint), or an agit MCP server added with
+// `claude mcp add` (its tools can then appear twice).
+func checkDoctorClaudeCodePlugin() (doctorStatus, string) {
+	enabled, where := claudeCodePluginEnabled()
+	if !enabled {
+		return doctorSkip, "agit Claude Code plugin not enabled"
+	}
+	var duplicates []string
+	if claudeCodeNativeHookInstalled() {
+		duplicates = append(duplicates, "the SessionStart hook from `agit bridge claude-code install` is also in ~/.claude/settings.json; the plugin's copy stays silent while it is there (delete that entry to rely on the plugin)")
+	}
+	if path, ok := claudeCodeUserMCPServer(); ok {
+		duplicates = append(duplicates, fmt.Sprintf("an agit MCP server from `claude mcp add` is also in %s, so its tools can appear twice — run `claude mcp remove agit --scope user` to rely on the plugin", path))
+	}
+	if len(duplicates) == 0 {
+		return doctorPass, "enabled in " + where
+	}
+	return doctorWarn, strings.Join(duplicates, "\n       ")
 }
 
 // bridgeMCPInstalled checks, read-only, whether the agit MCP server entry

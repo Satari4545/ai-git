@@ -38,3 +38,13 @@ func Run(args ...string) error {
 	cmd.Stderr = os.Stderr
 	return cmd.Run()
 }
+
+// RunWithEnv is Run with extra environment variables appended to the
+// inherited environment.
+func RunWithEnv(env []string, args ...string) error {
+	cmd := exec.Command("git", args...)
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	return cmd.Run()
+}

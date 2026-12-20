@@ -57,8 +57,12 @@ jobs:
           CGO_ENABLED: "0"
         run: go build -trimpath -ldflags "-s -w -X main.version=${GITHUB_REF_NAME}" -o "dist/${{ matrix.output }}" ./cmd/agit
 
+      # Run inside dist/ so the file names the bare asset (as
+      # scripts/build-release.ps1 writes it) and `sha256sum -c` works on a
+      # downloaded asset.
       - name: Generate checksum
-        run: sha256sum "dist/${{ matrix.output }}" > "dist/${{ matrix.output }}.sha256"
+        working-directory: dist
+        run: sha256sum "${{ matrix.output }}" > "${{ matrix.output }}.sha256"
 
       - name: Install Cosign
         uses: sigstore/cosign-installer@v3

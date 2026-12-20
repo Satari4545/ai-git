@@ -1,404 +1,367 @@
 # ai-git
 
 [![CI](https://github.com/Satari4545/ai-git/actions/workflows/ci.yml/badge.svg)](https://github.com/Satari4545/ai-git/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/agentic-git)](https://www.npmjs.com/package/agentic-git)
 
-ai-git is an open-source CLI that records AI coding-agent context alongside commits. It is dual-licensed under the GNU Affero General Public License v3.0 (see [LICENSE](LICENSE)) and a commercial license (see [COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)).
+**Git shows what changed. ai-git records why, and hands it to the next agent.**
 
-The intended flow is:
+Entire saves the conversation. ai-git saves the decisions, and hands them to
+whichever agent touches the code next.
 
-1. A coding agent records its current context through ai-git's MCP tool.
-2. `agit commit` captures the staged Git state.
-3. ai-git commits normally, embeds an `Agit-Context-ID` trailer when a commit message is available, and attaches the full context payload as a Git note under `refs/notes/agit`.
+- **Record.** Your coding agent calls the `record_context` MCP tool with its
+  intent, decisions, risks, and next steps: a few hundred bytes of structured
+  JSON, not a transcript.
+- **Attach.** On `git commit`, that context becomes a Git note on the commit
+  (`refs/notes/agit`). It's plain Git, with no server and no extra service.
+- **Retrieve.** `agit why <file>:<line>` works like `git blame`, but it shows
+  the recorded rationale. Agents can ask the same question through MCP
+  `get_context_for_files` before they edit, and `agit checkout` hands the
+  latest context to your agent.
 
-New here? Start with [QUICKSTART.md](QUICKSTART.md): 5 minutes to your first agent-to-agent handoff.
+![Terminal demo: the agent's record_context call, agit commit attaching it to the commit as a Git note and trailer, then agit why showing the intent, decisions, risks and next steps behind auth/session.go](docs/demo/demo.gif)
 
-## Why This Exists
+## See it work
 
-Commit messages and PR descriptions are useful for humans, but they usually lose the working context an AI coding agent had while making the change. ai-git adds a machine-readable context layer for agents and tools: intent, active files, planned delta, actual delta, decisions, risks, next steps, and branch context.
+Two agents worked on one file. Codex added sessions, then Claude Code fixed a
+redirect loop. The agent normally records context through MCP. The CLI form
+below does the same thing, so you can reproduce it. This output is real. It
+was captured from a throwaway repo, so your SHAs and dates will differ.
 
-This direction is supported by recent work on Git-like context management for agents:
+```console
+$ agit mcp record-context --provider claude \
+    --intent "Stop the login redirect loop when the refresh token has expired" \
+    --message "auth: stop redirect loop on expired refresh token" \
+    --files "auth/session.go" \
+    --decisions "Clear the session cookie before redirecting to /login so the next request starts clean,Refresh at most once per request instead of retrying" \
+    --risks "Users with an expired refresh token are logged out instead of silently refreshed" \
+    --next-steps "Add a regression test for expired refresh tokens,Check the mobile client handles the 302"
+Agent context written to .agit/state/current.json
+Suggested commit message: auth: stop redirect loop on expired refresh token
 
-- [Git Context Controller: Manage the Context of LLM-based Agents like Git](https://arxiv.org/abs/2508.00031) explores Git-inspired context management for long-running agents.
-- [Emergent Mind summary of Git Context Controller](https://www.emergentmind.com/topics/git-context-controller-gcc) summarizes the benchmark gains and agent-memory design.
-- [faugustdev/git-context-controller](https://github.com/faugustdev/git-context-controller) is an open-source GCC implementation and useful reference point.
+$ git commit -am "auth: stop redirect loop on expired refresh token"
+agit: attached context note to db10dd7
+[main db10dd7] auth: stop redirect loop on expired refresh token
+ 1 file changed, 5 insertions(+)
 
-ai-git is not a GCC clone. GCC is agent memory infrastructure; ai-git is a productized Git workflow layer that binds agent context to real commits, checkouts, pushes, and eventually cloud/team timelines.
+$ agit why auth/session.go
+auth/session.go (2 commits with AGIT context, checked 3 commits)
 
-## Install
+* db10dd7 2026-12-18 auth: stop redirect loop on expired refresh token
+  provider:  claude
+  intent:    Stop the login redirect loop when the refresh token has expired
+  decisions: Clear the session cookie before redirecting to /login so the next request starts clean; Refresh at most once per request instead of retrying
+  risks:     Users with an expired refresh token are logged out instead of silently refreshed
+  next:      Add a regression test for expired refresh tokens; Check the mobile client handles the 302
+  files:     auth/session.go
+  context:   ctx_sha256:0a8e47b90ed7...
 
-ai-git is installed as a public CLI through npm, Homebrew, or direct binary downloads. Public release artifacts are hosted in the public binary repo.
-
-Install with npm:
-
-```sh
-npm install -g agentic-git
+* c9feb10 2026-12-18 auth: signed-cookie sessions
+  provider:  codex
+  intent:    Add cookie-based sessions to the auth middleware
+  decisions: Signed cookie instead of a server-side store: keeps the service stateless
+  risks:     Cookie size limit (4 KB) caps what a session can hold
+  next:      Rotate the signing key without logging everyone out
+  files:     auth/session.go
+  context:   ctx_sha256:ca5af3a47bf6...
 ```
 
-Install from direct binary download:
+`agit why auth/session.go:14` narrows the output to the commits that last
+touched line 14 (found with `git blame`). `--json` prints the same data in a
+stable schema (`agit.why.v0`), and MCP `get_context_for_files` returns that
+schema to agents.
+
+## Quickstart (60 seconds)
 
 ```sh
-# Linux amd64 example
-curl -L https://github.com/Satari4545/ai-git-releases/releases/download/v0.1.0/agit-linux-amd64 -o agit
-chmod +x agit
-sudo mv agit /usr/local/bin/agit
+npm install -g agentic-git   # installs the `agit` command
+cd your-repo
+agit init                    # notes fetch refspec, notes survive amend/rebase, .agit/ excluded
+agit mcp install claude      # or: codex, cursor, gemini, opencode, pi
+agit hooks install           # plain `git commit` now attaches recorded context
 ```
 
-Homebrew support should be added after the first tagged release, once release asset checksums are available. A formula template lives at `packaging/homebrew/agit.rb.template`.
+After that, keep working as usual. The agent records context through MCP, and
+you or the agent commit with plain `git commit`. Share the notes with
+`agit push`. Plain `git push` does not push notes. A teammate or a later
+session runs `agit fetch && agit checkout <branch>`.
 
-## Usage
+- `agit mcp install claude` prints the `claude mcp add ...` command for you to
+  run. The other targets write the agent's MCP config directly (see the
+  [agents table](#supported-agents)).
+- Run `agit doctor` to check the setup. It prints PASS/WARN/FAIL per item.
+- Requires agentic-git 0.3.0 or later (`agit --version`). Setting up an
+  existing repo from an older version? Run `agit init` once to migrate the
+  notes refspec.
 
-Set up a repo (wires the notes refspec and prints the handoff loop):
+A longer walkthrough with a second machine is in [QUICKSTART.md](QUICKSTART.md).
 
-```sh
-agit init
+## Supported agents
+
+Every agent below can use the MCP server (`record_context`,
+`get_context_for_files`, `get_context`, and more). `agit bridge <agent>
+install` adds two optional features:
+
+- **Provider:** `agit commit` asks the agent for fresh context JSON before it
+  commits.
+- **Checkout feed:** `agit checkout` delivers the restored context to the
+  agent.
+
+Checkout never runs an agent unless you picked one: run
+`agit bridge <agent> install` to enable the checkout feed. Without a bridge,
+context is still restored and readable via MCP `get_context`.
+
+| Agent | `agit mcp install <target>` | Provider command (`agit commit`) | Checkout feed |
+| --- | --- | --- | --- |
+| Claude Code | `claude`: prints the `claude mcp add` command to run, or use the [plugin](#claude-code-plugin) | `claude -p --output-format json` | `SessionStart` hook in `~/.claude/settings.json` injects a compact summary at the next session start; also written to `.agit/state/claude-code-feed.md` |
+| Codex | `codex`: writes `~/.codex/config.toml` | `codex exec resume <session>\|--last` | `codex exec resume` into the pinned, the only live, or the most recent session |
+| Cursor | `cursor`: writes `~/.cursor/mcp.json` | `cursor-agent -p --trust` | `cursor-agent --resume <id>`, else `--continue` |
+| Gemini CLI | `gemini`: writes `~/.gemini/settings.json` | `gemini -p` | `gemini --resume <id>`, else `--resume latest` |
+| OpenCode | `opencode`: writes `~/.config/opencode/opencode.json` (or an existing `.jsonc`) | `opencode run` | `opencode run --session <id>`, else `--continue` |
+| Pi | `pi`: runs `pi mcp add`, falls back to `~/.pi/agent/mcp.json` | `pi -p` (pinned session or `--continue`) | appended as a turn to the Pi session |
+
+Pin a session with `agit bridge <agent> session set <id>`. Only Codex and Pi
+support `session list`. Any other MCP client can run `agit mcp serve` as a
+stdio server. On Windows, agit runs npm-installed agent CLIs through
+`node.exe` directly, never through `cmd.exe`.
+
+### Claude Code plugin
+
+The plugin bundles the MCP server, the `SessionStart` hook that injects the
+restored checkout context, `/agit:why <file>[:<line>]`, and a skill that has
+Claude call `get_context_for_files` before editing and `record_context`
+before committing. It runs the `agit` on your `PATH` and doesn't include it.
+
+```text
+npm install -g agentic-git                  # in your shell
+/plugin marketplace add Satari4545/ai-git   # in Claude Code
+/plugin install agit@ai-git
 ```
 
-Build the CLI:
+From a shell: `claude plugin marketplace add Satari4545/ai-git && claude
+plugin install agit@ai-git`. Then run `agit init` and `agit hooks install`
+in each repo, as in the [Quickstart](#quickstart-60-seconds).
 
-```sh
-go build -o agit.exe ./cmd/agit
-```
+- **It replaces** `agit mcp install claude` and the hook from
+  `agit bridge claude-code install`. If you set those up earlier, remove them:
+  `claude mcp remove agit --scope user`, and delete the
+  `agit bridge claude-code hook` entry under `SessionStart` in
+  `~/.claude/settings.json`. Until then the plugin's hook stays silent, so
+  context is injected once, but the MCP tools can appear twice. `agit doctor`
+  warns about both. Install the bridge only if you want its `agit commit`
+  provider.
+- **Without `agit` on `PATH`**, the hook exits silently, `/agit:why` says
+  how to install it, and `/mcp` lists the plugin's `agit` server as failed.
+- **On Windows**, the plugin starts the server as `agit`. If `/mcp` shows it
+  failed, run `agit mcp install claude`, which registers the absolute path of
+  `agit.exe`, and turn the plugin's server off in `/mcp`.
 
-Record context manually:
+## What gets stored
 
-```sh
-agit mcp record-context --provider codex --intent "Add MCP install command" --message "Add MCP install support" --files "cmd/agit/main.go,internal/agit/mcp_installs.go" --risks "MCP client config differs by tool" --next-steps "Test install on a clean machine"
-```
-
-Check context freshness before committing:
-
-```sh
-agit context status
-```
-
-Browse context attached to past commits:
-
-```sh
-agit context log
-agit context log -n 5 -- src/
-agit context log --json
-```
-
-Commit with context:
-
-```sh
-git add .
-agit commit
-```
-
-When a context provider is configured, `agit commit` asks that provider for fresh agent context before creating the commit. The provider must print JSON to stdout. ai-git saves that context, uses the suggested message when no commit message is provided, appends an `Agit-Context-ID` trailer when possible, and stores the full payload as a Git note.
-
-Configure a context provider:
-
-```sh
-agit config context-provider set "your-agent-context-command"
-agit config context-timeout 60
-```
-
-Agent bridges are pluggable. List them and install one:
-
-```sh
-agit bridge list
-agit bridge codex install
-```
-
-Installing a bridge sets `agit.contextCommand` (used by `agit commit` to ask
-the agent for fresh context JSON) and selects it via `git config agit.bridge`.
-Checkout handoff (`agit checkout --feed-context`) feeds the restored context
-through the active bridge. To switch agents, run that agent's install (setting
-`agit.bridge` by hand only changes the checkout feed, not the provider
-`agit commit` asks):
-
-```sh
-agit bridge <agent> install
-```
-
-Configure the Codex bridge:
-
-```sh
-agit bridge codex install
-agit mcp install codex
-```
-
-With that setup, `agit commit` calls `agit bridge codex provider`, which asks Codex to summarize the current session/repo as strict JSON context before the commit is created. The MCP install lets Codex also call `get_git_state`, `get_context_status`, `record_context`, and `get_context` directly.
-
-If multiple Codex sessions exist, pin the bridge to the right one:
-
-```sh
-agit bridge codex session set <session-id>
-```
-
-List live sessions for the current repo to pick one:
-
-```sh
-agit bridge codex session list
-```
-
-With no session pinned, agit reads the bridge's on-disk session store: a
-single live session for the repo is fed silently, otherwise the most recent
-one is fed with a one-line notice naming it. (Session listing is currently
-supported for Codex and Pi; other bridges fall back to their native
-latest-session flag.)
-
-### Claude Code
-
-```sh
-agit bridge claude-code install
-```
-
-This wires `agit commit` to ask Claude Code for context JSON via
-`claude -p --output-format json`, selects the bridge, and registers a
-native `SessionStart` hook in `~/.claude/settings.json`. After
-`agit checkout` restores context, the hook injects it as additional
-context at the start of your next Claude Code session in that repo, and
-`agit bridge claude-code feed` also writes it to
-`.agit/state/claude-code-feed.md` for manual paste.
-
-### Pi
-
-```sh
-agit bridge pi install
-agit mcp install pi
-```
-
-This wires `agit commit` to ask Pi for context JSON via
-`pi [--session <id> | --continue] -p ...`, and selects the bridge. After
-`agit checkout` restores context, `agit bridge pi feed` (or the automatic
-`--feed-context` flow) appends it as a turn to the Pi session, runs one
-model turn, and persists it to the session file. Pin the target session
-with `agit bridge pi session set <session-id>`; with no session pinned,
-Pi's `--continue` resumes the most recent one.
-
-### Cursor
-
-```sh
-agit bridge cursor install
-agit mcp install cursor
-```
-
-This wires `agit commit` to ask the Cursor agent for context JSON via
-`cursor-agent -p --trust --output-format text`, and selects the bridge. After
-`agit checkout` restores context, `agit bridge cursor feed` (or the automatic
-`--feed-context` flow) injects it into the Cursor session via
-`cursor-agent --resume <id>`, falling back to `--continue` for the previous
-session. Pin the target session with
-`agit bridge cursor session set <session-id>`.
-
-### Gemini CLI
-
-```sh
-agit bridge gemini install
-agit mcp install gemini
-```
-
-This wires `agit commit` to ask the Gemini CLI for context JSON via
-`gemini -p --output-format text`, and selects the bridge. After
-`agit checkout` restores context, `agit bridge gemini feed` (or the automatic
-`--feed-context` flow) injects it into the Gemini session via
-`gemini --resume <id>`, falling back to `--resume latest`. Pin the target
-session with `agit bridge gemini session set <session-id>`.
-
-### OpenCode
-
-```sh
-agit bridge opencode install
-agit mcp install opencode
-```
-
-This wires `agit commit` to ask OpenCode for context JSON via
-`opencode run`, and selects the bridge. After `agit checkout` restores
-context, `agit bridge opencode feed` (or the automatic `--feed-context`
-flow) injects it into the OpenCode session via
-`opencode run --session <id>`, falling back to `--continue` for the most
-recent session. Pin the target session with
-`agit bridge opencode session set <session-id>`.
-
-The MCP install writes OpenCode's native schema (the `"mcp"` key with
-`"type": "local"` and an array `command`) to
-`~/.config/opencode/opencode.json`, preferring an existing
-`opencode.jsonc` in that directory.
-
-Checkout feed is automatic by default: it feeds the restored context to
-the configured agent bridge without prompting. A failed feed only prints a
-warning; the checkout still succeeds. To choose a different behavior:
-
-```sh
-agit config checkout-feed prompt
-agit config checkout-feed enable
-agit config checkout-feed disable
-```
-
-Then:
-
-```sh
-agit checkout feature-branch
-```
-
-If the checked-out commit has AGIT context, ai-git restores it and feeds it automatically, prompts, or skips feeding based on config. The restored context always stays in `.agit/state/checkout.json`, so `get_context` works even when the feed is skipped or fails.
-
-Override for one checkout:
-
-```sh
-agit checkout feature-branch --feed-context
-agit checkout feature-branch --no-feed-context
-```
-
-Provider JSON shape:
+Each note is one JSON object. Here is the real note from the demo
+(`git notes --ref=agit show HEAD`):
 
 ```json
 {
-  "provider": "codex",
-  "intent": "Add checkout context restore",
-  "message": "Restore AGIT context on checkout",
-  "files": ["cmd/agit/main.go", "internal/agit/checkout.go"],
-  "planned": "Restore saved context after checkout.",
-  "actual": "Added checkout restore and MCP get_context.",
-  "risks": ["GitHub does not display custom Git notes"],
-  "nextSteps": ["Add push delta tracking"]
+  "agentContext": {
+    "schemaVersion": "agit.agent-context.v0",
+    "provider": "claude",
+    "repo": "https://github.com/acme/shop.git",
+    "branch": "main",
+    "baseCommit": "c9feb10773455be23ae5b66a23e4d18a61c215bc",
+    "intentSummary": "Stop the login redirect loop when the refresh token has expired",
+    "commitMessageSuggestion": "auth: stop redirect loop on expired refresh token",
+    "activeFiles": ["auth/session.go"],
+    "plannedDelta": "",
+    "actualDelta": "",
+    "decisions": [
+      "Clear the session cookie before redirecting to /login so the next request starts clean",
+      "Refresh at most once per request instead of retrying"
+    ],
+    "risks": ["Users with an expired refresh token are logged out instead of silently refreshed"],
+    "nextSteps": ["Add a regression test for expired refresh tokens", "Check the mobile client handles the 302"],
+    "createdAt": "2026-12-19T03:35:16Z"
+  },
+  "attachedBy": "post-commit-hook",
+  "contextID": "ctx_sha256:0a8e47b90ed7f72e170b8dd253652fd81466424b67b05fca595b7ab43ef50d8a",
+  "logicState": {
+    "schemaVersion": "agit.logic-delta.v0",
+    "kind": "logic_delta",
+    "mcp": {
+      "systemPrompt": "unknown",
+      "resources": [{ "uri": "file://auth/session.go", "name": "auth/session.go", "mimeType": "text/plain" }]
+    },
+    "agentThinking": { "intentSummary": "Stop the login redirect loop when the refresh token has expired" },
+    "codeReality": {
+      "activeFiles": ["auth/session.go"],
+      "gitStatus": "",
+      "diffStat": "auth/session.go | 5 +++++\n 1 file changed, 5 insertions(+)"
+    },
+    "createdAt": "2026-12-19T03:35:17Z"
+  }
 }
 ```
 
-If no provider is configured, `agit commit` falls back to context previously recorded through MCP. To commit without context, use `--allow-missing-context`.
+The JSON is reformatted for width. The stored note is pretty-printed with one
+item per line.
 
-During commit, ai-git prints progress so provider calls do not look frozen:
+**Privacy by default:**
 
-```text
-agit: preparing commit context
-agit: asking agent provider for context (timeout 60s)
-agit: refreshed agent context from provider
-agit: capturing staged Git state
-agit: creating Git commit
-agit: attaching context note
-```
+- **No transcripts, prompts, or code.** ai-git stores no diff content. The
+  note holds what the agent chose to record, plus file names, a `git status
+  --short` listing, and a diffstat (line counts).
+- **Secrets are redacted** before anything is written: private keys, OpenAI,
+  GitHub, AWS, Stripe, and Slack tokens, `password=`/`token=`-style
+  assignments, and credentials in URLs. Redaction is on by default, and
+  context handed to an agent is redacted again, since it may be a
+  teammate's. It's best effort, so treat notes like commit messages.
+- **Size-capped:** 500 characters for the intent, 2,000 each for the planned
+  and actual delta, at most 20 items of 200 characters per list, and 32 KB per
+  context.
+- **Local state never gets committed.** `agit init` (and the first
+  `record_context`) adds `.agit/` to `.git/info/exclude`.
+- **Notes stay where you put them.** No ai-git server exists. Notes leave your
+  machine only when you push `refs/notes/agit` (`agit push`).
 
-Suppress ai-git progress messages with:
+The full list of what is and isn't stored, the redaction patterns, and how to
+opt out are in [docs/privacy.md](docs/privacy.md).
 
-```sh
-agit commit --quiet
-```
+## Feature tour
 
-Checkout with context:
-
-```sh
-agit checkout feature-branch
-agit mcp get-context
-```
-
-When `agit checkout` lands on a commit with an AGIT note, ai-git restores that note into `.agit/state/checkout.json`. Coding agents can read it through the MCP `get_context` tool.
-
-Inspect the context attached to `HEAD`:
+### `agit why`: blame for rationale
 
 ```sh
-agit debug
+agit why internal/auth.go             # commits that touched the file (follows renames)
+agit why internal/auth.go:42          # git blame for one line
+agit why internal/auth.go:10-40 -n 3  # a line range, newest 3 commits with context
+agit why internal/auth.go --json      # stable JSON (agit.why.v0)
 ```
 
-Check your whole setup (repo, notes refspec, bridge, bridge CLI, MCP install) with PASS/WARN/FAIL per item:
+Commits without context are skipped. For each path, `agit why` examines at
+most 200 commits and returns at most 50 (10 by default). It also reads the
+teammates' notes a plain `git fetch` brought in.
 
-```sh
-agit doctor
-```
+### Handoff on checkout
 
-Push commits and ai-git notes:
+`agit checkout <branch>` restores the note on `HEAD` into
+`.agit/state/checkout.json`, where MCP `get_context` reads it. If you
+installed a bridge, it also feeds the note to that agent, unless you turn
+that off (`agit config checkout-feed disable|prompt`, or `--no-feed-context`
+for one checkout). A failed feed only prints a warning. Without a bridge,
+nothing is fed.
 
-```sh
-agit push
-```
+### Sharing context with your team
 
-Fetch commits and ai-git notes (plain `git fetch` also carries notes after `agit init`, but `agit fetch` works regardless):
+Plain `git fetch`/`git pull` bring teammates' context into
+`refs/notes/remotes/<remote>/agit` and never touch your local
+`refs/notes/agit`, so unpushed context is safe. agit commands read those
+refs right away. `agit fetch`/`agit pull` merge them into your notes, and
+`agit push` merges a teammate's notes automatically when theirs landed
+first. If you set up agit before this release, run `agit init` once to
+migrate (`agit doctor` flags it).
 
-```sh
-agit fetch
-```
+### Survives amend, rebase, and squash merges
 
-Pull commits, then fetch ai-git notes:
+- `agit init` sets `notes.rewriteRef`, so `git commit --amend` and
+  `git rebase` copy notes to the rewritten commits. When a squash or fixup
+  combines notes, ai-git reads them as one merged context.
+- GitHub squash and rebase merges create new commits on the server, and notes
+  don't follow them. `agit context carry <base>..<head> --merged
+  <merge-commit> --push origin` copies the PR's context onto them. A squash
+  commit gets one combined note. After a rebase merge, each rebased commit
+  gets its own original commit's note.
+- The [example workflow](examples/github-actions/agit-context.yml) runs the
+  composite action in `.github/actions/agit-context`. On each PR it posts one
+  updating context-summary comment (`agit context summary`). After a squash or
+  rebase merge it runs the carry for you. PRs from forks use a separate
+  [`pull_request_target` workflow](examples/github-actions/agit-context-fork.yml)
+  that never runs PR code. See
+  [Fork pull requests](docs/how-it-works.md#fork-pull-requests).
 
-```sh
-agit pull
-```
+### Plain `git commit` with hooks
 
-## MCP Setup
+`agit hooks install` adds `post-commit` and `commit-msg` hooks. After each
+commit, they attach the recorded context as a note, named in an
+`Agit-Context-ID:` trailer, but only when the context is fresh
+(recorded in the last 10 minutes) and not yet used by another commit. It never
+blocks or fails a commit and never calls the agent. If you already have a sh
+`post-commit` hook, ai-git adds a delimited block to it, and
+`agit hooks uninstall` removes only that block.
 
-Install the ai-git MCP server for your agent (one of `codex`, `claude`,
-`pi`, `cursor`, `gemini`, `opencode`):
+### `agit commit`
 
-```sh
-agit mcp install codex
-```
+`agit commit` wraps `git commit`. If a provider is configured, it first asks
+the agent for fresh context. It refuses to commit when context is missing,
+stale (older than 10 minutes), or already used by another commit. Override
+with `--allow-missing-context` or `--allow-stale-context`. When the message is
+given with `-m` or comes from the agent's suggestion, `agit commit` appends an
+`Agit-Context-ID:` trailer, so the commit hash itself commits to the context
+ID. Commits made through the hooks get the same trailer (not with
+`--no-verify`).
 
-Install instructions for Claude Code:
+## How is this different?
 
-```sh
-agit mcp install claude
-```
+Several tools now record what AI agents did in Git. They answer different
+questions, and some can be used together.
 
-The MCP server exposes:
+- **[Entire](https://github.com/entireio/cli) (Checkpoints)** captures agent
+  sessions: prompts, transcripts, and files touched. It stores them in Git
+  alongside your branch, linked from commits, and you browse them on
+  entire.io. Choose Entire if you want the full session record. ai-git keeps
+  a short, structured record (intent, decisions, risks, next steps) that's
+  small enough to push to a shared remote, and it focuses on handing that
+  record to the next agent: `get_context_for_files` before an edit, and the
+  feed on checkout.
+- **[git-ai](https://github.com/git-ai-project/git-ai)** tracks line-level AI
+  authorship: which lines an agent wrote, and with which model. It stores that
+  in Git notes and offers `git ai blame`. ai-git doesn't track who wrote each
+  line. It records why a change was made. `agit why` uses `git blame` only to
+  find the commits behind those lines.
+- **[Agent Trace](https://agent-trace.dev/)** is an open RFC specification
+  (v0.1.0) for a vendor-neutral format that attributes code ranges to human
+  or AI contributors and links them to conversations. It's a data format,
+  not a tool. ai-git's own schema records rationale, not attribution, but
+  `agit context export` writes its notes as Agent Trace records, so tools
+  that read the format can read them. See
+  [docs/commands.md](docs/commands.md#sharing-and-merging).
 
-- `record_context` to save active coding-agent context before `agit commit`.
-- `get_context` to read context restored by `agit checkout`.
-- `get_git_state` to let agents inspect branch, HEAD, staged files, unstaged files, and untracked files before recording context.
-- `get_context_status` to let agents inspect active context freshness before committing.
-- `get_history` to browse context attached to past commits on a branch.
+## Documentation
 
-## Releasing
+- [QUICKSTART.md](QUICKSTART.md): a 5-minute handoff between two machines.
+- [docs/commands.md](docs/commands.md): every command and flag.
+- [docs/how-it-works.md](docs/how-it-works.md): notes ref, trailer, context
+  ID, schema, squash carry, and MCP tools.
+- [docs/privacy.md](docs/privacy.md): what is and isn't stored, redaction,
+  limits, and opt-out.
+- [CONTRIBUTING.md](CONTRIBUTING.md), [RELEASING.md](RELEASING.md),
+  [SECURITY.md](SECURITY.md), [CHANGELOG.md](CHANGELOG.md).
 
-Create a tagged release from the private source repository:
+## Install options
 
-```sh
-git tag v0.1.0
-git push origin v0.1.0
-```
+- **npm:** run `npm install -g agentic-git`. The install script downloads the
+  `agit` binary for your platform (linux/darwin/windows, amd64/arm64) from the
+  matching GitHub release and verifies its SHA-256 checksum. See the npm note
+  in the [Quickstart](#quickstart-60-seconds) first.
+- **Binary:** download it from
+  [ai-git-releases](https://github.com/Satari4545/ai-git-releases/releases).
+  Each asset has a `.sha256` file:
 
-Or build release binaries locally:
+  ```sh
+  curl -fsSLo agit https://github.com/Satari4545/ai-git-releases/releases/latest/download/agit-linux-amd64
+  chmod +x agit && sudo mv agit /usr/local/bin/agit
+  ```
 
-```powershell
-.\scripts\build-release.ps1 -Version v0.1.0
-```
-
-The build creates these public binary assets in `dist/`:
-
-- `agit-linux-amd64`
-- `agit-linux-arm64`
-- `agit-darwin-amd64`
-- `agit-darwin-arm64`
-- `agit-windows-amd64.exe`
-- matching `.sha256` checksum files
-
-Upload those binaries and their `.sha256` files to a matching public release in `Satari4545/ai-git-releases`. For version `0.1.0`, create public release tag `v0.1.0` with these assets:
-
-- `agit-linux-amd64`
-- `agit-linux-arm64`
-- `agit-darwin-amd64`
-- `agit-darwin-arm64`
-- `agit-windows-amd64.exe`
-
-Do not push source code to `Satari4545/ai-git-releases`; that repository only needs release assets and optional public-facing release notes.
-
-After public binary assets exist, publish the npm package:
-
-```sh
-npm publish
-```
-
-The npm package downloads the matching binary during `postinstall`. By default, it expects public binaries in `Satari4545/ai-git-releases` at `https://github.com/Satari4545/ai-git-releases/releases/download/<version>/<asset>`. Set `AIGIT_DOWNLOAD_BASE_URL` when testing a different binary host.
-
-To publish a Homebrew tap, copy `packaging/homebrew/agit.rb.template` into a tap repository as `Formula/agit.rb`, replace `VERSION` and the SHA placeholders with the release values, then install with:
-
-```sh
-brew tap Satari4545/ai-git
-brew install agit
-```
-
-## Notes
-
-Git commit hashes are immutable. ai-git stores the full context as a Git note attached to the commit hash. When a commit message is available, ai-git also embeds the context ID in the commit message so the commit hash commits to that context ID.
+- **Source (Go 1.25+):** run
+  `go install github.com/Satari4545/ai-git/cmd/agit@main`, or clone the repo
+  and run `go build -o agit ./cmd/agit`.
 
 ## License
 
-ai-git is dual-licensed under the GNU Affero General Public License v3.0
-(see [LICENSE](LICENSE)) and a commercial license (see
-[COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)). Use it for free under the
-AGPL-3.0, or buy a commercial license if you want to use it without the
-AGPL-3.0 obligations (for example, inside proprietary software or a hosted
-service without disclosing your source).
+ai-git is dual-licensed. You can use it for free under the GNU Affero General
+Public License v3.0 ([LICENSE](LICENSE)). If you want to use it without the
+AGPL-3.0 obligations, for example inside proprietary software or a hosted
+service, buy a commercial license ([COMMERCIAL-LICENSE.md](COMMERCIAL-LICENSE.md)).
+
+Contributions are welcome under the [Contributor License Agreement](CLA.md);
+see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Copyright (c) 2026 Satari4545. All rights reserved.

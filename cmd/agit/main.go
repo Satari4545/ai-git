@@ -12,6 +12,8 @@ import (
 var version = "dev"
 
 func main() {
+	agit.SetVersion(version)
+
 	if len(os.Args) < 2 {
 		printHelp()
 		os.Exit(0)
@@ -36,7 +38,7 @@ func main() {
 			os.Exit(1)
 		}
 	case "init":
-		if err := agit.Init(); err != nil {
+		if err := agit.Init(args...); err != nil {
 			fmt.Fprintln(os.Stderr, "agit init error:", err)
 			os.Exit(1)
 		}
@@ -70,12 +72,48 @@ func main() {
 				fmt.Fprintln(os.Stderr, "agit context log error:", err)
 				os.Exit(1)
 			}
+		} else if len(args) > 0 && args[0] == "carry" {
+			if err := agit.ContextCarry(args[1:]); err != nil {
+				fmt.Fprintln(os.Stderr, "agit context carry error:", err)
+				os.Exit(1)
+			}
+		} else if len(args) > 0 && args[0] == "summary" {
+			if err := agit.ContextSummary(args[1:]); err != nil {
+				fmt.Fprintln(os.Stderr, "agit context summary error:", err)
+				os.Exit(1)
+			}
+		} else if len(args) > 0 && args[0] == "export" {
+			if err := agit.ContextExport(args[1:]); err != nil {
+				fmt.Fprintln(os.Stderr, "agit context export error:", err)
+				os.Exit(1)
+			}
 		} else {
-			fmt.Println("usage: agit context status|log [-n N] [--json] [-- <path>...]")
+			fmt.Println("usage: agit context status|log|carry|summary|export (see agit --help)")
+		}
+	case "why":
+		if err := agit.Why(args); err != nil {
+			fmt.Fprintln(os.Stderr, "agit why error:", err)
+			os.Exit(1)
 		}
 	case "bridge":
 		if err := agit.Bridge(args); err != nil {
 			fmt.Fprintln(os.Stderr, "agit bridge error:", err)
+			os.Exit(1)
+		}
+	case "hooks":
+		if err := agit.Hooks(args); err != nil {
+			fmt.Fprintln(os.Stderr, "agit hooks error:", err)
+			os.Exit(1)
+		}
+	case "hook":
+		// `agit hook post-commit` and `agit hook commit-msg <file>` are
+		// run by the installed hooks and always exit 0 so they can never
+		// fail a commit. Anything else is git's own `git hook` command.
+		if len(args) > 0 && args[0] == "post-commit" {
+			agit.HookPostCommit()
+		} else if len(args) > 0 && args[0] == "commit-msg" {
+			agit.HookCommitMsg(args[1:])
+		} else if err := gitwrap.RunPassthrough(os.Args[1:]...); err != nil {
 			os.Exit(1)
 		}
 	case "config":
@@ -132,47 +170,63 @@ func main() {
 func printHelp() {
 	fmt.Println(`agit - Git with AI coding-agent context
 
-Usage:
-  agit <git-command> [args...]
-  agit init
-  agit commit [git commit args...]
-  agit checkout [--feed-context|--no-feed-context] [git checkout args...]
-  agit context status
-  agit context log [-n N] [--json] [-- <path>...]
-  agit bridge list
-  agit bridge <agent> install
-  agit bridge <agent> session set <id>|get|unset|list
-  agit config checkout-feed enable|disable|prompt|status
-  agit config context-timeout <seconds>
-  agit config context-provider set <command>
-  agit push [git push args...]
-  agit fetch [git fetch args...]
-  agit pull [git pull args...]
-  agit debug
-  agit doctor
-  agit mcp record-context --intent <summary> [--message <message>]
-  agit mcp get-context
-  agit mcp serve
+Git shows what changed; agit records why, and hands it to the next agent.
+
+Get started:
+  agit init [--remote <name>]   Set up this repo for agit and show the quickstart.
   agit mcp install <` + strings.Join(agit.MCPInstallTargets(), "|") + `>
+                                Register the agit MCP server with your agent.
+  agit hooks install            Let plain git commit attach recorded context.
+  agit doctor                   Check the setup and print PASS/WARN/FAIL per item.
 
-Commands:
-  init                Set up this repo for agit and show the quickstart.
-  commit              Commit staged changes and attach AGIT context metadata.
-  checkout            Checkout a branch and restore AGIT context from HEAD.
-  context status      Show active agent context and Git state.
-  context log         Show AGIT context notes attached to recent commits.
-  bridge              Configure provider bridges for coding agents.
-  config              Configure AGIT behavior for this repo.
-  push                Push Git commits, then push AGIT Git notes.
-  fetch               Fetch Git refs, then fetch AGIT Git notes.
-  pull                Pull Git refs, then fetch AGIT Git notes.
-  debug               Show the AGIT note attached to HEAD.
-  doctor              Check the agit setup and print PASS/WARN/FAIL per item.
-  mcp record-context  Record coding-agent context for the next commit.
-  mcp get-context     Print context restored by the last AGIT checkout.
-  mcp serve           Run AGIT's MCP stdio server.
-  mcp install         Configure AGIT MCP integration for a supported client.
-  version             Print the AGIT version.
+Record context and commit:
+  agit mcp record-context --intent <summary> [--message <msg>] [--files <a,b>]
+       [--decisions <a,b>] [--risks <a,b>] [--next-steps <a,b>] [--provider <name>]
+                                Record coding-agent context for the next commit.
+  agit commit [git commit args...]
+                                Commit and attach the context (trailer + note).
+  agit context status           Show active agent context, freshness, and Git state.
 
-Any unknown command is passed through to git.`)
+Read context:
+  agit why <path>[:<line>|:<start>-<end>]... [-n N] [--json]
+                                Show the decisions and risks behind a file or lines.
+  agit context log [-n N] [--json] [-- <path>...]
+                                Show context notes on recent commits.
+  agit checkout [--feed-context|--no-feed-context] [git checkout args...]
+                                Checkout, restore context from HEAD, feed the agent.
+  agit mcp get-context          Print context restored by the last agit checkout.
+  agit debug                    Show the agit note attached to HEAD.
+
+Share and merge:
+  agit push [git push args...]  Push commits, then push agit notes.
+  agit fetch [git fetch args...]
+                                Fetch refs, then agit notes from the same remotes.
+  agit pull [git pull args...]  Pull, then fetch agit notes from the same remotes.
+  agit context carry <base>..<head> --onto <commit> [--dry-run] [--push <remote>]
+                                Copy a range's notes onto a squash merge commit.
+  agit context carry <base>..<head> --onto-range <newbase>..<newhead> [--dry-run] [--push <remote>]
+                                Give each rebased commit its original commit's note.
+  agit context carry <base>..<head> --merged <commit> [--dry-run] [--push <remote>]
+                                Detect merge, squash, or rebase merge and carry accordingly.
+  agit context summary <base>..<head> [--markdown|--json]
+                                Summarize a range's context (e.g. a PR).
+  agit context export [<base>..<head>|<commit>] [--output <file>]
+                                Export context as Agent Trace records (JSONL).
+
+Agents and config:
+  agit bridge list              List agent bridges.
+  agit bridge <agent> install   Use the agent as context provider and checkout feed.
+  agit bridge <agent> session set <id>|get|unset|list
+                                Pin or list the agent session bridges target.
+  agit hooks uninstall|status   Remove or inspect the commit hooks.
+  agit config checkout-feed enable|disable|prompt|status
+  agit config context-provider set <command>|get|unset
+  agit config context-timeout <seconds>
+  agit config redact on|off|status
+  agit mcp serve                Run the agit MCP stdio server (agents start it).
+  agit hook post-commit|commit-msg
+                                Run by the installed hooks; never fail the commit.
+  agit version                  Print the agit version.
+
+Any other command is passed through to git (agit status, agit log, ...).`)
 }

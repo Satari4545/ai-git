@@ -22,10 +22,18 @@ func RunGit(t *testing.T, dir string, args ...string) string {
 }
 
 // InitRepo chdirs the process: tests using it must not use t.Parallel.
+// It returns the repo's canonical path, the form git reports, so tests can
+// compare it with paths agit derives from git.
 func InitRepo(t *testing.T) string {
 	t.Helper()
 
 	dir := t.TempDir()
+	// t.TempDir can return a path git spells differently: an 8.3 short
+	// name on Windows (C:\Users\RUNNER~1 on CI), or a symlinked temp dir
+	// on macOS.
+	if canonical, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = canonical
+	}
 
 	// Isolate git configuration: tests must never inherit the caller's
 	// global or system settings (commit signing, credential helpers,

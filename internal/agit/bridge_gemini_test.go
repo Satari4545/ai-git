@@ -32,7 +32,7 @@ func TestGeminiBridgeRegistered(t *testing.T) {
 
 func TestGeminiInstall(t *testing.T) {
 	dir := testutil.InitRepo(t)
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 
 	b, err := GetBridge("gemini")
 	if err != nil {
@@ -78,7 +78,7 @@ func TestGeminiSessionSetGetUnset(t *testing.T) {
 
 func TestGeminiProvideWithoutCLI(t *testing.T) {
 	testutil.InitRepo(t)
-	t.Setenv("PATH", pathWithGitOnly(t))
+	t.Setenv("PATH", testutil.GitOnlyPATH(t))
 
 	b, err := GetBridge("gemini")
 	if err != nil {
@@ -92,7 +92,7 @@ func TestGeminiProvideWithoutCLI(t *testing.T) {
 
 func TestGeminiFeedWithoutCLI(t *testing.T) {
 	dir := testutil.InitRepo(t)
-	t.Setenv("PATH", pathWithGitOnly(t))
+	t.Setenv("PATH", testutil.GitOnlyPATH(t))
 
 	head := testutil.CommitFile(t, dir, "feat.go", "package x", "feature work")
 	addAgitNote(t, dir, head, testCheckoutNote)

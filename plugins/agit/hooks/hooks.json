@@ -1,0 +1,16 @@
+{
+  "description": "Inject the restored ai-git checkout context at session start. Runs the same command as `agit bridge claude-code install`; `--plugin` makes it stay silent while that native hook is registered, and `; exit 0` keeps a missing agit from failing the session (valid in sh, Git Bash and PowerShell).",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "agit bridge claude-code hook --plugin; exit 0",
+            "timeout": 30
+          }
+        ]
+      }
+    ]
+  }
+}

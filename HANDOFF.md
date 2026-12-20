@@ -14,20 +14,51 @@ The near-term MVP should prove that coding agents can reliably record structured
 
 ## Current Architecture
 
-- `cmd/agit/main.go` is the CLI entrypoint.
-- `internal/agit/commit.go` wraps `git commit`, captures local Git state, embeds `Agit-Context-ID`, and stores full context as a Git note under `refs/notes/agit`.
-- `internal/agit/checkout.go` wraps `git checkout`, reads the AGIT note on `HEAD`, and restores it to `.agit/state/checkout.json`.
-- `internal/agit/mcp.go` exposes MCP tools:
-  - `record_context`
-  - `get_context`
-  - `get_git_state`
-  - `get_context_status`
-- `internal/agit/provider.go` runs a configured agent context provider before `agit commit`.
-- `internal/agit/bridge_codex.go` provides the first provider bridge: `agit bridge codex install|provider`.
-- `internal/agit/config.go` manages repo-local ai-git config.
-- `internal/agit/agent.go` writes active agent context to `.agit/state/current.json`.
-- `internal/agit/push.go` wraps `git push` and pushes `refs/notes/agit`.
-- `internal/state/state.go` captures staged files, status, diff stat, and intent into a logic delta.
+- `cmd/agit/main.go` is the CLI entrypoint and the `--help` text.
+- `internal/agit/commit.go` wraps `git commit`, captures local Git state,
+  embeds `Agit-Context-ID`, and stores full context as a Git note under
+  `refs/notes/agit`. `attachContextNote` is the single note writer.
+- `internal/agit/hooks.go` handles `agit hooks install|uninstall|status`. It
+  also implements `agit hook post-commit`, which attaches fresh, unused
+  context after a plain `git commit`.
+- `internal/agit/consumed.go` enforces one context per commit, using
+  `.agit/state/consumed.json`.
+- `internal/agit/checkout.go` wraps `git checkout`, restores the `HEAD` note
+  to `.agit/state/checkout.json`, and feeds it to the active bridge.
+- `internal/agit/why.go` implements `agit why` and the MCP tool
+  `get_context_for_files`, a `git blame` for rationale.
+- `internal/agit/notes.go` reads notes tolerantly: concatenated notes from a
+  rebase squash or union merge become one logical note with `carriedFrom`.
+- `internal/agit/carry.go`, `carry_rebase.go`, and `summary.go` implement
+  `agit context carry` (one note for a squash, one per commit for a rebase
+  merge, `--merged` to detect which) and `agit context summary` (PR
+  comment). The GitHub Action is in `.github/actions/agit-context`; fork
+  PRs use `examples/github-actions/agit-context-fork.yml`.
+- `internal/agit/mcp.go` is the MCP stdio server. Its tools are
+  `record_context`, `get_context`, `get_git_state`, `get_context_status`,
+  `get_history`, and `get_context_for_files`.
+- `internal/agit/mcp_installs.go` handles `agit mcp install` for codex,
+  claude, pi, cursor, gemini, and opencode.
+- `internal/agit/bridge*.go` defines the `AgentBridge` registry and the six
+  bridges (codex, claude-code, cursor, gemini, opencode, pi). Each bridge
+  implements provider and checkout feed.
+- `internal/agit/privacy.go` handles secret redaction and size caps on every
+  context write (`SanitizeAgentContext`).
+- `internal/agit/init.go`, `ignore.go`, and `doctor.go` cover setup: the
+  notes refspec, `notes.rewriteRef`, `.agit/` in `.git/info/exclude`, and the
+  doctor checks.
+- `internal/agit/agent.go` writes active agent context to
+  `.agit/state/current.json`.
+- `internal/agit/push.go` and `fetch.go` push and fetch `refs/notes/agit`
+  alongside `git push`, `git fetch`, and `git pull`.
+- `internal/state/state.go` captures file names, `git status --short`, a
+  diffstat, and the intent into the `logicState` delta, and computes the
+  context ID.
+- `internal/testutil/` holds the test sandbox (`Main`, `SetHome`) and the fake
+  agent CLIs.
+
+User-facing docs: `README.md`, `QUICKSTART.md`, and `docs/` (commands,
+internals, privacy).
 
 ## Distribution Model
 
@@ -49,39 +80,12 @@ https://github.com/Satari4545/ai-git-releases/releases/download/<version>/<asset
 
 ## Release Flow
 
-From the private source repo:
+See `RELEASING.md`. In short: bump `package.json`, then tag `vX.Y.Z` and push
+the tag. The `release` workflow builds, signs, and publishes the binaries to
+this repo and to `Satari4545/ai-git-releases`. Only then run `npm publish`.
 
-```powershell
-go test ./...
-.\scripts\build-release.ps1 -Version v0.1.1
-```
-
-Upload everything in `dist/` to a matching public release in `Satari4545/ai-git-releases`.
-
-Required assets:
-
-- `agit-linux-amd64`
-- `agit-linux-amd64.sha256`
-- `agit-linux-arm64`
-- `agit-linux-arm64.sha256`
-- `agit-darwin-amd64`
-- `agit-darwin-amd64.sha256`
-- `agit-darwin-arm64`
-- `agit-darwin-arm64.sha256`
-- `agit-windows-amd64.exe`
-- `agit-windows-amd64.exe.sha256`
-
-After assets are public:
-
-```powershell
-npm publish
-```
-
-If npm asks for 2FA:
-
-```powershell
-npm publish --otp <code>
-```
+Status: npm `latest` is still 0.1.0. The v0.2.0 binaries are on GitHub, but
+0.2.0 was never published to npm.
 
 ## Important Git Notes Behavior
 
@@ -98,7 +102,7 @@ Manual commands:
 ```powershell
 git notes --ref=agit show HEAD
 git push origin refs/notes/agit
-git fetch origin refs/notes/agit:refs/notes/agit
+git fetch origin "+refs/notes/agit*:refs/notes/remotes/origin/agit*"   # what `agit init` configures; agit fetch/pull merge it
 ```
 
 The visible GitHub-compatible pointer is the commit message trailer:
@@ -111,18 +115,24 @@ Future cloud UI should resolve that ID to a full context page.
 
 ## MVP Priorities
 
-1. Improve automatic agent context capture.
-2. Harden `agit context status`.
-3. Add `agit init` for setup and MCP guidance.
-4. Improve `record_context` schema further as real agent integrations mature.
-5. Add push delta capture:
+Done: the `record_context` schema (`risks`, `nextSteps`, `taskID`, `repo`,
+`branch`, `baseCommit`), `agit context status`, `agit init`, `agit doctor`,
+six provider bridges, checkout feed, `agit why` plus `get_context_for_files`,
+the post-commit hook, and squash and rebase survival (`notes.rewriteRef`,
+`agit context carry`, the GitHub Action).
+
+Next:
+
+1. Ship the unreleased work to npm (see Release Flow status).
+2. Add push delta capture:
    - before SHA
    - after SHA
    - commit list
    - changed files
    - diff stat
-   - context IDs in pushed range
-6. Add cloud sync later:
+   - context IDs in the pushed range
+3. Keep improving automatic agent context capture as integrations mature.
+4. Add cloud sync later:
    - `agit login`
    - `agit sync`
    - context upload
@@ -173,7 +183,14 @@ Long-term positioning:
 - MCP tool calling is agent-dependent; the CLI cannot read hidden agent reasoning.
 - Public npm install requires the binary release assets to exist before publish.
 - Package name is `agentic-git` because `agit`, `aigit`, and `ai-git` are unavailable or blocked on npm.
-- Current project has no meaningful tests yet, only compile/package validation.
+- Commits that get their note from the post-commit hook carry no trailer. If
+  that note is never pushed, nothing reveals that context is missing.
+- Checkout feed runs only after `agit bridge <agent> install`; with no
+  bridge, context is still restored for MCP `get_context`.
+
+Tests: `go test ./...` covers the commands end to end against real temporary
+repos, with fake agent CLIs. CI runs on Ubuntu and Windows. Tests must stay
+sandboxed (see `CONTRIBUTING.md`).
 
 ## Useful Commands
 
@@ -187,6 +204,12 @@ Configure a context provider that `agit commit` calls before committing:
 
 ```powershell
 go run ./cmd/agit config context-provider set "your-agent-context-command"
+```
+
+Ask why a file or line is the way it is:
+
+```powershell
+go run ./cmd/agit why internal/agit/commit.go:120
 ```
 
 Pin Codex bridge to a specific session when multiple sessions exist:
@@ -203,9 +226,10 @@ go run ./cmd/agit config checkout-feed enable
 go run ./cmd/agit config checkout-feed disable
 ```
 
-Commit with context:
+Commit with context (or install the hook and use plain `git commit`):
 
 ```powershell
+go run ./cmd/agit hooks install
 go run ./cmd/agit commit
 ```
 

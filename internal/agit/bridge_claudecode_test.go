@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -34,25 +35,18 @@ func TestClaudeCodeBridgeRegistered(t *testing.T) {
 	}
 }
 
-// writeClaudeStub installs a fake `claude` executable on PATH that ignores
+// writeClaudeStub installs a fake `claude` executable on PATH that records
 // its arguments and prints output verbatim.
 func writeClaudeStub(t *testing.T, output string) (argsPath string) {
 	t.Helper()
 
-	dir := t.TempDir()
-	argsPath = filepath.Join(dir, "args")
-	script := "#!/bin/sh\necho \"$@\" > " + argsPath + "\nprintf '%s' '" + output + "'\n"
-	if err := os.WriteFile(filepath.Join(dir, "claude"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
-	return argsPath
+	return testutil.FakeCLIOnPath(t, "claude", testutil.FakeCLI{Stdout: output})
 }
 
 func TestClaudeCodeInstall(t *testing.T) {
 	dir := testutil.InitRepo(t)
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	b, err := GetBridge("claude-code")
 	if err != nil {
@@ -98,7 +92,7 @@ func TestClaudeCodeInstall(t *testing.T) {
 func TestClaudeCodeInstallPreservesExistingSettings(t *testing.T) {
 	testutil.InitRepo(t)
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	claudeDir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
@@ -136,7 +130,7 @@ func TestClaudeCodeInstallPreservesExistingSettings(t *testing.T) {
 func TestClaudeCodeInstallRefusesCorruptSettings(t *testing.T) {
 	testutil.InitRepo(t)
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	claudeDir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
@@ -172,11 +166,8 @@ func TestClaudeCodeProvide(t *testing.T) {
 		t.Errorf("Provide did not extract the result JSON: %s", raw)
 	}
 
-	args, err := os.ReadFile(argsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(args), "-p") || !strings.Contains(string(args), "--output-format") {
+	args := strings.Join(testutil.ReadFakeCLIArgs(t, argsPath), " ")
+	if !strings.Contains(args, "-p") || !strings.Contains(args, "--output-format") {
 		t.Errorf("claude was not invoked in print mode: %s", args)
 	}
 }
@@ -233,8 +224,14 @@ func TestClaudeCodeFeedWritesContextFile(t *testing.T) {
 	if !strings.Contains(string(raw), "work on feature branch") {
 		t.Errorf("feed file missing intent:\n%s", raw)
 	}
-	if !strings.Contains(string(raw), head) {
-		t.Errorf("feed file missing commit %s:\n%s", head, raw)
+	// The feed file is the same compact summary the hook injects: short
+	// SHA and subject, never the raw note.
+	branch := strings.TrimSpace(testutil.RunGit(t, dir, "branch", "--show-current"))
+	if !strings.Contains(string(raw), "Commit "+shortSHA(head)+" on branch "+branch+": feature work") {
+		t.Errorf("feed file missing commit line for %s:\n%s", shortSHA(head), raw)
+	}
+	if strings.Contains(string(raw), "logicState") || strings.Contains(string(raw), "{") {
+		t.Errorf("feed file must not dump the raw note:\n%s", raw)
 	}
 }
 
@@ -286,6 +283,139 @@ func TestBridgeDispatchClaudeCodeHook(t *testing.T) {
 	}
 }
 
+// TestClaudeCodePluginHookDefersToNativeHook: the plugin's copy of the hook
+// (--plugin) injects the same summary as the native hook, and stays silent
+// while `agit bridge claude-code install` has the native hook registered,
+// so a session never gets the summary twice.
+func TestClaudeCodePluginHookDefersToNativeHook(t *testing.T) {
+	dir := testutil.InitRepo(t)
+	home := t.TempDir()
+	testutil.SetHome(t, home)
+
+	head := testutil.CommitFile(t, dir, "feat.go", "package x", "feature work")
+	addAgitNote(t, dir, head, testCheckoutNote)
+	if _, err := RestoreHEADContext(); err != nil {
+		t.Fatalf("RestoreHEADContext failed: %v", err)
+	}
+	runHook := func(args ...string) string {
+		t.Helper()
+		return captureStdout(t, func() {
+			if err := Bridge(append([]string{"claude-code", "hook"}, args...)); err != nil {
+				t.Fatalf("hook %q failed: %v", args, err)
+			}
+		})
+	}
+
+	native := runHook()
+	if !strings.Contains(native, "work on feature branch") {
+		t.Fatalf("native hook output missing intent:\n%s", native)
+	}
+	if got := runHook("--plugin"); got != native {
+		t.Errorf("plugin hook without the native hook = %q, want the native output %q", got, native)
+	}
+	// Unknown arguments are ignored (forward compatibility with newer plugins).
+	if got := runHook("--plugin", "--future-flag"); got != native {
+		t.Errorf("plugin hook with an unknown flag = %q, want %q", got, native)
+	}
+
+	// Settings that do not register the native hook change nothing.
+	settingsPath := filepath.Join(home, ".claude", "settings.json")
+	for _, settings := range []string{
+		`not json`,
+		`{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"echo hi"}]}]}}`,
+		`{"hooks":"oops"}`,
+	} {
+		testutil.WriteFile(t, settingsPath, settings)
+		if got := runHook("--plugin"); got != native {
+			t.Errorf("plugin hook with settings %s = %q, want the summary", settings, got)
+		}
+	}
+
+	b, err := GetBridge("claude-code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	testutil.WriteFile(t, settingsPath, `{"theme":"dark"}`)
+	if err := b.Install(); err != nil {
+		t.Fatalf("Install failed: %v", err)
+	}
+	if !claudeCodeNativeHookInstalled() {
+		t.Fatal("claudeCodeNativeHookInstalled = false after Install")
+	}
+	if got := runHook("--plugin"); got != "" {
+		t.Errorf("plugin hook with the native hook registered must print nothing, got:\n%s", got)
+	}
+	if got := runHook(); got != native {
+		t.Errorf("native hook output changed after install: %q", got)
+	}
+}
+
+// TestClaudeCodePluginRunsBridgeCommands: the Claude Code plugin in
+// plugins/agit runs the same agit commands as the bridge's native hook and
+// `agit mcp install claude`, so behavior stays identical, and Claude Code
+// can recognize its MCP server as a duplicate of one added with
+// `claude mcp add` (it matches plugin servers by command).
+func TestClaudeCodePluginRunsBridgeCommands(t *testing.T) {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller failed")
+	}
+	pluginDir := filepath.Join(filepath.Dir(file), "..", "..", "plugins", "agit")
+	readJSON := func(rel string, v any) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(pluginDir, filepath.FromSlash(rel)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(raw, v); err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+	}
+
+	var hooks struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+			Hooks   []struct {
+				Type    string `json:"type"`
+				Command string `json:"command"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	readJSON("hooks/hooks.json", &hooks)
+	start := hooks.Hooks["SessionStart"]
+	if len(hooks.Hooks) != 1 || len(start) != 1 || len(start[0].Hooks) != 1 {
+		t.Fatalf("plugin hooks = %+v, want exactly one SessionStart command hook", hooks.Hooks)
+	}
+	// No matcher, like the native hook: startup, resume, clear and compact.
+	if start[0].Matcher != "" {
+		t.Errorf("plugin SessionStart matcher = %q, want none (the native hook has none)", start[0].Matcher)
+	}
+	// "; exit 0" is valid in sh, Git Bash and PowerShell, so a missing agit
+	// exits 0 with no output instead of failing the hook.
+	want := claudeCodeHookCommand + " " + claudeCodePluginFlag + "; exit 0"
+	if h := start[0].Hooks[0]; h.Type != "command" || h.Command != want {
+		t.Errorf("plugin SessionStart hook = %s %q, want command %q", h.Type, h.Command, want)
+	}
+
+	var mcp struct {
+		MCPServers map[string]struct {
+			Command string   `json:"command"`
+			Args    []string `json:"args"`
+		} `json:"mcpServers"`
+	}
+	readJSON(".mcp.json", &mcp)
+	server, ok := mcp.MCPServers["agit"]
+	if len(mcp.MCPServers) != 1 || !ok {
+		t.Fatalf("plugin MCP servers = %+v, want one named agit", mcp.MCPServers)
+	}
+	if server.Command != "agit" || strings.Join(server.Args, " ") != "mcp serve" {
+		t.Errorf("plugin MCP server = %q %q, want agit mcp serve", server.Command, server.Args)
+	}
+	if runtime.GOOS != "windows" && agitMCPCommand() != server.Command {
+		t.Errorf("`agit mcp install claude` registers %q, the plugin %q: Claude Code would run both", agitMCPCommand(), server.Command)
+	}
+}
+
 func TestActiveBridgeClaudeCode(t *testing.T) {
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "config", "agit.bridge", "claude-code")
@@ -302,7 +432,7 @@ func TestActiveBridgeClaudeCode(t *testing.T) {
 func TestClaudeCodeInstallNullSettings(t *testing.T) {
 	testutil.InitRepo(t)
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	claudeDir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {
@@ -325,7 +455,7 @@ func TestClaudeCodeInstallNullSettings(t *testing.T) {
 func TestClaudeCodeInstallAllOrNothing(t *testing.T) {
 	testutil.InitRepo(t) // chdirs into the temp repo; git commands below run there
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	claudeDir := filepath.Join(home, ".claude")
 	if err := os.MkdirAll(claudeDir, 0o755); err != nil {

@@ -2,34 +2,12 @@ package agit
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/Satari4545/ai-git/internal/testutil"
 )
-
-func writeFakeCLI(t *testing.T, dir, name, body string) {
-	t.Helper()
-	script := "#!/bin/sh\n" + body
-	if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func gitOnlyDir(t *testing.T) string {
-	t.Helper()
-	dir := t.TempDir()
-	gitPath, err := exec.LookPath("git")
-	if err != nil {
-		t.Fatalf("git not on PATH: %v", err)
-	}
-	if err := os.Symlink(gitPath, filepath.Join(dir, "git")); err != nil {
-		t.Fatal(err)
-	}
-	return dir
-}
 
 func TestBridgeExecutableRegistered(t *testing.T) {
 	for _, name := range BridgeNames() {
@@ -67,7 +45,7 @@ func setupHealthyDoctorRepo(t *testing.T) string {
 	t.Helper()
 
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "remote", "add", "origin", "https://example.com/repo.git")
@@ -76,9 +54,7 @@ func setupHealthyDoctorRepo(t *testing.T) string {
 	}
 	testutil.RunGit(t, dir, "config", "agit.bridge", "codex")
 
-	bin := t.TempDir()
-	writeFakeCLI(t, bin, "codex", "exit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.FakeCLIOnPath(t, "codex", testutil.FakeCLI{})
 
 	configPath, err := codexMCPConfigPath()
 	if err != nil {
@@ -94,6 +70,7 @@ func setupHealthyDoctorRepo(t *testing.T) string {
 	testutil.RunGit(t, dir, "commit", "--allow-empty", "-m", "test")
 	sha := strings.TrimSpace(testutil.RunGit(t, dir, "rev-parse", "HEAD"))
 	testutil.RunGit(t, dir, "update-ref", NotesRef, sha)
+	installTestHooks(t)
 
 	stateDir := filepath.Join(dir, ".agit", "state")
 	if err := os.MkdirAll(stateDir, 0o755); err != nil {
@@ -121,6 +98,7 @@ func TestDoctorHealthyRepo(t *testing.T) {
 		"[PASS] bridge configured",
 		"[PASS] bridge CLI on PATH",
 		"[PASS] MCP server installed",
+		"[PASS] post-commit hook",
 		"[PASS] local agit notes",
 		"[PASS] restored checkout context",
 	} {
@@ -149,15 +127,13 @@ func TestDoctorNotARepo(t *testing.T) {
 
 func TestDoctorMissingRefspecWarns(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "remote", "add", "origin", "https://example.com/repo.git")
 	testutil.RunGit(t, dir, "config", "agit.bridge", "codex")
 
-	bin := t.TempDir()
-	writeFakeCLI(t, bin, "codex", "exit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.FakeCLIOnPath(t, "codex", testutil.FakeCLI{})
 
 	out := captureStdout(t, func() {
 		if err := Doctor(); err != nil {
@@ -168,6 +144,7 @@ func TestDoctorMissingRefspecWarns(t *testing.T) {
 		"[WARN] agit init (notes refspec)",
 		"run `agit init`",
 		"[WARN] MCP server installed",
+		"[WARN] post-commit hook",
 		"agit mcp install codex",
 		"[WARN] local agit notes",
 		"[WARN] restored checkout context",
@@ -180,8 +157,8 @@ func TestDoctorMissingRefspecWarns(t *testing.T) {
 
 func TestDoctorBridgeCLIMissing(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("PATH", gitOnlyDir(t))
+	testutil.SetHome(t, home)
+	t.Setenv("PATH", testutil.GitOnlyPATH(t))
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "config", "agit.bridge", "codex")
@@ -200,7 +177,7 @@ func TestDoctorBridgeCLIMissing(t *testing.T) {
 }
 
 func TestDoctorInvalidBridge(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "config", "agit.bridge", "bogus")
@@ -218,16 +195,57 @@ func TestDoctorInvalidBridge(t *testing.T) {
 	}
 }
 
+// No bridge is a supported setup (MCP-only, or not chosen yet): doctor
+// explains how to pick one instead of failing, and skips per-bridge checks.
+func TestDoctorNoBridgeWarnsWithoutFailing(t *testing.T) {
+	testutil.SetHome(t, t.TempDir())
+	testutil.InitRepo(t)
+	testutil.FakeCLIOnPath(t, "codex", testutil.FakeCLI{})
+
+	out := captureStdout(t, func() {
+		if err := Doctor(); err != nil {
+			t.Fatalf("Doctor() = %v with no bridge, want nil", err)
+		}
+	})
+	for _, want := range []string{
+		"[WARN] bridge configured",
+		"no agent bridge configured",
+		"agit bridge <agent> install",
+		"[SKIP] bridge CLI on PATH",
+		"[SKIP] MCP server installed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("doctor output missing %q\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "[FAIL]") || strings.Contains(out, "codex") {
+		t.Errorf("no bridge must not FAIL or imply codex:\n%s", out)
+	}
+}
+
+func TestDoctorInfersLegacyBridge(t *testing.T) {
+	testutil.SetHome(t, t.TempDir())
+	dir := testutil.InitRepo(t)
+	testutil.RunGit(t, dir, "config", "agit.contextCommand", "agit bridge codex provider")
+	testutil.FakeCLIOnPath(t, "codex", testutil.FakeCLI{})
+
+	out := captureStdout(t, func() { _ = Doctor() })
+	if !strings.Contains(out, "[PASS] bridge configured") || !strings.Contains(out, "inferred from agit.contextCommand") {
+		t.Errorf("doctor should report the inferred codex bridge:\n%s", out)
+	}
+	if !strings.Contains(out, "[PASS] bridge CLI on PATH") {
+		t.Errorf("inferred bridge should get its CLI checked:\n%s", out)
+	}
+}
+
 func TestDoctorClaudeMCPViaCLI(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "config", "agit.bridge", "claude-code")
 
-	bin := t.TempDir()
-	writeFakeCLI(t, bin, "claude", "echo 'agit: agit mcp serve (stdio)'\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.FakeCLIOnPath(t, "claude", testutil.FakeCLI{Stdout: "agit: agit mcp serve (stdio)\n"})
 
 	out := captureStdout(t, func() {
 		if err := Doctor(); err != nil {
@@ -240,12 +258,12 @@ func TestDoctorClaudeMCPViaCLI(t *testing.T) {
 }
 
 func TestInitSuggestsDetectedBridge(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 	testutil.InitRepo(t)
 
 	bin := t.TempDir()
-	writeFakeCLI(t, bin, "gemini", "exit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+gitOnlyDir(t))
+	testutil.InstallFakeCLI(t, bin, "gemini", testutil.FakeCLI{})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+testutil.GitOnlyPATH(t))
 
 	out := captureStdout(t, func() {
 		if err := Init(); err != nil {
@@ -258,13 +276,13 @@ func TestInitSuggestsDetectedBridge(t *testing.T) {
 }
 
 func TestInitSuggestsMultipleDetectedBridges(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 	testutil.InitRepo(t)
 
 	bin := t.TempDir()
-	writeFakeCLI(t, bin, "codex", "exit 0\n")
-	writeFakeCLI(t, bin, "gemini", "exit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+gitOnlyDir(t))
+	testutil.InstallFakeCLI(t, bin, "codex", testutil.FakeCLI{})
+	testutil.InstallFakeCLI(t, bin, "gemini", testutil.FakeCLI{})
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+testutil.GitOnlyPATH(t))
 
 	out := captureStdout(t, func() {
 		if err := Init(); err != nil {
@@ -277,8 +295,8 @@ func TestInitSuggestsMultipleDetectedBridges(t *testing.T) {
 }
 
 func TestInitSuggestsGenericWhenNoneDetected(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("PATH", gitOnlyDir(t))
+	testutil.SetHome(t, t.TempDir())
+	t.Setenv("PATH", testutil.GitOnlyPATH(t))
 	testutil.InitRepo(t)
 
 	out := captureStdout(t, func() {
@@ -293,14 +311,12 @@ func TestInitSuggestsGenericWhenNoneDetected(t *testing.T) {
 
 func TestDoctorOpencodeMCPViaMCPKey(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "config", "agit.bridge", "opencode")
 
-	bin := t.TempDir()
-	writeFakeCLI(t, bin, "opencode", "exit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.FakeCLIOnPath(t, "opencode", testutil.FakeCLI{})
 
 	configDir := filepath.Join(home, ".config", "opencode")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
@@ -325,14 +341,12 @@ func TestDoctorOpencodeMCPViaMCPKey(t *testing.T) {
 
 func TestDoctorOpencodeMCPMissingWarns(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	dir := testutil.InitRepo(t)
 	testutil.RunGit(t, dir, "config", "agit.bridge", "opencode")
 
-	bin := t.TempDir()
-	writeFakeCLI(t, bin, "opencode", "exit 0\n")
-	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	testutil.FakeCLIOnPath(t, "opencode", testutil.FakeCLI{})
 
 	installed, _, err := bridgeMCPInstalled("opencode")
 	if err != nil {
@@ -345,7 +359,7 @@ func TestDoctorOpencodeMCPMissingWarns(t *testing.T) {
 
 func TestDoctorOpencodeMCPKeyNotMcpServers(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	configDir := filepath.Join(home, ".config", "opencode")
 	if err := os.MkdirAll(configDir, 0o755); err != nil {
@@ -362,5 +376,75 @@ func TestDoctorOpencodeMCPKeyNotMcpServers(t *testing.T) {
 	}
 	if installed {
 		t.Error("bridgeMCPInstalled(opencode) = true for mcpServers-key config, want false (OpenCode uses the mcp key)")
+	}
+}
+
+// TestDoctorClaudeCodePlugin: doctor recognizes the agit Claude Code
+// plugin (enabledPlugins, local over project over user settings), counts
+// it as delivering checkout context without a bridge, and warns when the
+// native hook or a `claude mcp add` server duplicates it.
+func TestDoctorClaudeCodePlugin(t *testing.T) {
+	home := t.TempDir()
+	testutil.SetHome(t, home)
+	dir := testutil.InitRepo(t)
+	userSettings := filepath.Join(home, ".claude", "settings.json")
+
+	doctor := func() string {
+		t.Helper()
+		return captureStdout(t, func() {
+			if err := Doctor(); err != nil {
+				t.Fatalf("Doctor() = %v, want nil (duplicates are WARN, not FAIL)", err)
+			}
+		})
+	}
+
+	out := doctor()
+	if !strings.Contains(out, "[SKIP] Claude Code plugin") || !strings.Contains(out, "[WARN] bridge configured") {
+		t.Errorf("without the plugin: want SKIP plugin and WARN bridge\n%s", out)
+	}
+
+	testutil.WriteFile(t, userSettings, `{"enabledPlugins":{"other@x":true,"agit@ai-git":true}}`)
+	out = doctor()
+	for _, want := range []string{
+		"[PASS] Claude Code plugin",
+		"enabled in " + userSettings,
+		"[PASS] bridge configured",
+		"plugin injects checkout context",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("plugin enabled: doctor output missing %q\n%s", want, out)
+		}
+	}
+
+	// Project-local settings that turn the plugin off win over user settings.
+	testutil.WriteFile(t, filepath.Join(dir, ".claude", "settings.local.json"), `{"enabledPlugins":{"agit@ai-git":false}}`)
+	if out = doctor(); !strings.Contains(out, "[SKIP] Claude Code plugin") {
+		t.Errorf("plugin disabled in local settings: want SKIP\n%s", out)
+	}
+	if err := os.Remove(filepath.Join(dir, ".claude", "settings.local.json")); err != nil {
+		t.Fatal(err)
+	}
+
+	// The native hook and a user-scoped MCP server duplicate the plugin.
+	b, err := GetBridge("claude-code")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Install(); err != nil {
+		t.Fatalf("Install failed: %v", err)
+	}
+	claudeJSON := filepath.Join(home, ".claude.json")
+	testutil.WriteFile(t, claudeJSON, `{"mcpServers":{"agit":{"type":"stdio","command":"agit","args":["mcp","serve"]}}}`)
+	testutil.FakeCLIOnPath(t, "claude", testutil.FakeCLI{Stdout: "agit: agit mcp serve (stdio)\n"})
+	out = doctor()
+	for _, want := range []string{
+		"[WARN] Claude Code plugin",
+		"agit bridge claude-code install",
+		"claude mcp remove agit --scope user",
+		claudeJSON,
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("duplicates: doctor output missing %q\n%s", want, out)
+		}
 	}
 }

@@ -1,0 +1,268 @@
+name: ai-git context
+description: >-
+  Summarize ai-git (agit) context notes in one PR comment, and carry those
+  notes onto squash/rebase merge commits so the context survives on the base
+  branch.
+author: Satari4545
+
+# Usage: see examples/github-actions/agit-context.yml (same-repo PRs, on
+# pull_request) and examples/github-actions/agit-context-fork.yml (fork PRs,
+# on pull_request_target). The workflow must check out the BASE repository
+# with fetch-depth: 0, never the PR head. All logic lives in the agit CLI
+# (`agit context summary`, `agit context carry --merged --push`); this file
+# only wires the event payload to it.
+#
+# Security: nothing here checks out, builds, or runs code from the PR. The
+# PR's commits (refs/pull/<n>/head) and, for a fork, the fork's
+# refs/notes/agit are fetched as data and only read by agit. Every value
+# from the event payload reaches a shell through env:, never through ${{ }}
+# inside a script.
+
+inputs:
+  agit-version:
+    description: agentic-git npm version to install, e.g. 0.3.0. Pin it for reproducible runs, and always under pull_request_target.
+    required: false
+    default: latest
+  github-token:
+    description: Token used to create or update the PR comment (needs pull-requests write).
+    required: false
+    default: ${{ github.token }}
+  remote:
+    description: Git remote that holds refs/notes/agit.
+    required: false
+    default: origin
+  comment:
+    description: On opened/synchronize/reopened, create or update one PR comment with the context summary.
+    required: false
+    default: "true"
+  comment-when-empty:
+    description: Also create the comment when no commit in the PR has context. An existing comment is always updated.
+    required: false
+    default: "false"
+  carry:
+    description: When the PR is merged by squash or rebase, carry its context notes onto the new commit(s) and push refs/notes/agit.
+    required: false
+    default: "true"
+  carry-forks:
+    description: >-
+      Also carry a fork PR's notes when it is merged (pull_request_target
+      only). Off by default: the fork owner can change those notes at any
+      time, including after review, and carried notes are read by your
+      team's agents. See docs/how-it-works.md#fork-pull-requests.
+    required: false
+    default: "false"
+
+outputs:
+  mode:
+    description: What the action did - summary, carry, or skip.
+    value: ${{ steps.plan.outputs.mode }}
+
+runs:
+  using: composite
+  steps:
+    - name: Plan
+      id: plan
+      shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        EVENT_ACTION: ${{ github.event.action }}
+        MERGED: ${{ github.event.pull_request.merged }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        BASE_REPO: ${{ github.repository }}
+        INPUT_COMMENT: ${{ inputs.comment }}
+        INPUT_CARRY: ${{ inputs.carry }}
+        INPUT_CARRY_FORKS: ${{ inputs.carry-forks }}
+      run: |
+        mode=skip
+        fork=false
+        if [ "$HEAD_REPO" != "$BASE_REPO" ]; then
+          fork=true
+        fi
+        if [ "$EVENT_NAME" != "pull_request" ] && [ "$EVENT_NAME" != "pull_request_target" ]; then
+          echo "::notice::agit-context only handles pull_request and pull_request_target events (got $EVENT_NAME)"
+        elif [ "$fork" = "true" ] && [ "$EVENT_NAME" = "pull_request" ]; then
+          # The token is read-only and the notes live in the fork, so a
+          # summary here would report every commit as missing its context.
+          echo "::notice::agit: fork PR - handled by the pull_request_target workflow (examples/github-actions/agit-context-fork.yml), skipping"
+        elif [ "$EVENT_ACTION" = "closed" ]; then
+          if [ "$MERGED" != "true" ]; then
+            echo "agit: PR closed without merging; nothing to carry"
+          elif [ "$INPUT_CARRY" != "true" ]; then
+            echo "agit: carry disabled"
+          elif [ "$fork" = "true" ] && [ "$INPUT_CARRY_FORKS" != "true" ]; then
+            echo "::notice::agit: fork PR merged; carrying fork notes is off (carry-forks), so its context stays in the fork"
+          else
+            mode=carry
+          fi
+        elif [ "$INPUT_COMMENT" = "true" ]; then
+          mode=summary
+        fi
+        echo "agit: mode=$mode fork=$fork"
+        echo "mode=$mode" >> "$GITHUB_OUTPUT"
+        echo "fork=$fork" >> "$GITHUB_OUTPUT"
+
+    - name: Install agit
+      if: steps.plan.outputs.mode != 'skip'
+      shell: bash
+      env:
+        AGIT_VERSION: ${{ inputs.agit-version }}
+        EVENT_NAME: ${{ github.event_name }}
+      run: |
+        if [ "$EVENT_NAME" = "pull_request_target" ] && [ "$AGIT_VERSION" = "latest" ]; then
+          echo "::warning::agit: pin agit-version under pull_request_target; 'latest' runs whatever is published next with a write token"
+        fi
+        # Install from an empty directory so no project .npmrc applies.
+        cd "$RUNNER_TEMP"
+        npm install --global --no-fund --no-audit "agentic-git@${AGIT_VERSION}"
+        agit --version
+
+    - name: Fetch PR commits and context notes
+      if: steps.plan.outputs.mode != 'skip'
+      shell: bash
+      env:
+        REMOTE: ${{ inputs.remote }}
+        MODE: ${{ steps.plan.outputs.mode }}
+        FORK: ${{ steps.plan.outputs.fork }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_COMMITS: ${{ github.event.pull_request.commits }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        HEAD_CLONE_URL: ${{ github.event.pull_request.head.repo.clone_url }}
+      run: |
+        if [ "$(git rev-parse --is-shallow-repository)" = "true" ]; then
+          git fetch --quiet --no-tags --unshallow "$REMOTE"
+        fi
+        # The PR's commits come from the base repository, which keeps them
+        # under refs/pull/<n>/head for fork PRs too. They are only read.
+        git fetch --quiet --no-tags --no-recurse-submodules "$REMOTE" "+refs/pull/${PR_NUMBER}/head:refs/remotes/agit-pr/head" \
+          || echo "::warning::agit: could not fetch refs/pull/${PR_NUMBER}/head"
+        git fetch --quiet --no-tags --no-recurse-submodules "$REMOTE" "$BASE_SHA" || true
+        if [ "$MODE" = "carry" ]; then
+          git fetch --quiet --no-tags --no-recurse-submodules "$REMOTE" "$MERGE_SHA" || true
+          echo "agit: PR #${PR_NUMBER} has ${PR_COMMITS} commit(s); merge_commit_sha ${MERGE_SHA}"
+        fi
+        # A forced fetch straight into refs/notes/agit is safe only here: the
+        # CI checkout is fresh and holds no unpushed notes. Developer clones
+        # fetch into refs/notes/remotes/<remote>/agit and merge (agit init).
+        # `agit context carry --push` re-syncs and union-merges before pushing.
+        if git ls-remote --exit-code "$REMOTE" refs/notes/agit > /dev/null 2>&1; then
+          git fetch --quiet --no-tags --refmap= "$REMOTE" "+refs/notes/agit:refs/notes/agit"
+        else
+          echo "agit: $REMOTE has no refs/notes/agit yet"
+        fi
+        if [ "$FORK" = "true" ]; then
+          # A fork contributor's notes live in their fork (`agit push` to
+          # it). Fetch only that notes ref, as data, into a tracking ref:
+          # agit reads it for commits with no local note, and never pushes
+          # it (carry --push syncs and pushes refs/notes/agit only).
+          # https only (no ext:: or file transports), objects checked, and
+          # this repository's token is not sent along.
+          case "$HEAD_CLONE_URL" in
+            https://*) ;;
+            *)
+              echo "::warning::agit: fork clone URL is not https (or the fork was deleted); its notes are not read"
+              exit 0
+              ;;
+          esac
+          fork_git() {
+            git -c protocol.allow=never -c protocol.https.allow=always \
+              -c "http.${GITHUB_SERVER_URL}/.extraheader=" \
+              -c fetch.fsckObjects=true -c transfer.fsckObjects=true "$@"
+          }
+          if fork_git ls-remote --exit-code "$HEAD_CLONE_URL" refs/notes/agit > /dev/null 2>&1; then
+            fork_git fetch --quiet --no-tags --no-recurse-submodules "$HEAD_CLONE_URL" "+refs/notes/agit:refs/notes/remotes/agit-fork/agit" \
+              || echo "::warning::agit: could not fetch refs/notes/agit from the fork"
+          else
+            echo "agit: the fork has no refs/notes/agit; its author can publish context with \`agit push\` to the fork"
+          fi
+        fi
+
+    - name: Summarize PR context
+      id: summary
+      if: steps.plan.outputs.mode == 'summary'
+      shell: bash
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        OUT_DIR: ${{ runner.temp }}/agit-context
+      run: |
+        mkdir -p "$OUT_DIR"
+        agit context summary "${BASE_SHA}..${HEAD_SHA}" --markdown > "$OUT_DIR/summary.md"
+        agit context summary "${BASE_SHA}..${HEAD_SHA}" --json > "$OUT_DIR/summary.json"
+        cat "$OUT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+        echo "dir=$OUT_DIR" >> "$GITHUB_OUTPUT"
+
+    - name: Create or update the PR comment
+      if: steps.plan.outputs.mode == 'summary'
+      uses: actions/github-script@v7
+      env:
+        SUMMARY_DIR: ${{ steps.summary.outputs.dir }}
+        COMMENT_WHEN_EMPTY: ${{ inputs.comment-when-empty }}
+      with:
+        github-token: ${{ inputs.github-token }}
+        script: |
+          const fs = require('fs');
+          const path = require('path');
+          const marker = '<!-- agit-context -->';
+          const dir = process.env.SUMMARY_DIR;
+          const body = fs.readFileSync(path.join(dir, 'summary.md'), 'utf8');
+          const summary = JSON.parse(fs.readFileSync(path.join(dir, 'summary.json'), 'utf8'));
+          const { owner, repo } = context.repo;
+          const issue_number = context.payload.pull_request.number;
+          // Anyone can post a comment starting with the marker; only update
+          // one this token wrote. A user token knows its login; an app
+          // installation token (GITHUB_TOKEN) does not, and posts as a Bot.
+          let self = null;
+          try {
+            self = (await github.rest.users.getAuthenticated()).data.login;
+          } catch (_) {}
+          const mine = (c) => c.user && (self ? c.user.login === self : c.user.type === 'Bot');
+          try {
+            const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number, per_page: 100 });
+            const existing = comments.find((c) => (c.body || '').startsWith(marker) && mine(c));
+            if (existing) {
+              if (existing.body.trim() === body.trim()) {
+                core.info('agit: PR comment already up to date');
+              } else {
+                await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
+                core.info(`agit: updated ${existing.html_url}`);
+              }
+              return;
+            }
+            if (summary.withContext === 0 && summary.missingNotes === 0 && process.env.COMMENT_WHEN_EMPTY !== 'true') {
+              core.info('agit: no commit in this PR has ai-git context; not commenting');
+              return;
+            }
+            const created = await github.rest.issues.createComment({ owner, repo, issue_number, body });
+            core.info(`agit: created ${created.data.html_url}`);
+          } catch (err) {
+            if (err.status === 403 || err.status === 404) {
+              core.warning(`agit: cannot comment on this PR (HTTP ${err.status}). Dependabot PRs and pull_request runs from forks get a read-only token; the summary is in the job summary.`);
+              return;
+            }
+            throw err;
+          }
+
+    - name: Carry context onto the merged commit(s)
+      if: steps.plan.outputs.mode == 'carry'
+      shell: bash
+      env:
+        REMOTE: ${{ inputs.remote }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+      run: |
+        # git notes needs a committer identity for the notes ref commit.
+        git config user.name > /dev/null || git config user.name "github-actions[bot]"
+        git config user.email > /dev/null || git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        # --merged reads the commit graph to tell the merge methods apart
+        # (the event payload does not say which was used):
+        #   merge commit: the PR head is in its history, notes stay attached;
+        #   squash: one new commit, which gets one combined note;
+        #   rebase: merge_commit_sha is the last of N new commits, and each
+        #     gets its original commit's note (matched by patch-id, then by
+        #     author, author date, and subject).
+        # Anything it cannot verify falls back to one note on MERGE_SHA.
+        # Then it syncs remote notes and pushes refs/notes/agit, retrying on
+        # concurrent merges.
+        agit context carry "${BASE_SHA}..${HEAD_SHA}" --merged "$MERGE_SHA" --push "$REMOTE"

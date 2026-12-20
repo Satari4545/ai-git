@@ -206,36 +206,48 @@ func SaveAgentContext(ctx *AgentContext) error {
 	// LoadAgentContext, the git note commit.go attaches.
 	SanitizeAgentContext(ctx)
 
-	if err := os.MkdirAll(filepath.Join(".agit", "state"), 0755); err != nil {
+	if err := os.MkdirAll(agitStateDir(), 0755); err != nil {
 		return err
 	}
+	// Best effort: agents that record context without ever running
+	// `agit init` must not leave .agit/state stageable by `git add .`.
+	_, _ = ensureAgitStateIgnored()
 
 	raw, err := json.MarshalIndent(ctx, "", "  ")
 	if err != nil {
 		return err
 	}
 
-	path := filepath.Join(".agit", "state", "current.json")
+	path := filepath.Join(agitStateDir(), "current.json")
 	return os.WriteFile(path, raw, 0644)
 }
 
 func LoadAgentContext() (*AgentContext, bool, error) {
-	path := filepath.Join(".agit", "state", "current.json")
+	ctx, ok, _, err := loadAgentContextWithDigest()
+	return ctx, ok, err
+}
+
+// loadAgentContextWithDigest also returns a digest of the exact bytes of
+// current.json. The consumed-context marker is keyed on it, so any rewrite
+// of the active context (record_context, a provider refresh) is a new,
+// unconsumed context without the writers having to know about consumption.
+func loadAgentContextWithDigest() (*AgentContext, bool, string, error) {
+	path := filepath.Join(agitStateDir(), "current.json")
 
 	raw, err := os.ReadFile(path)
 	if os.IsNotExist(err) {
-		return nil, false, nil
+		return nil, false, "", nil
 	}
 	if err != nil {
-		return nil, false, err
+		return nil, false, "", err
 	}
 
 	var ctx AgentContext
 	if err := json.Unmarshal(raw, &ctx); err != nil {
-		return nil, true, err
+		return nil, true, "", err
 	}
 
-	return &ctx, true, nil
+	return &ctx, true, agentContextDigest(raw), nil
 }
 
 func ParseAgentContextJSON(raw []byte) (*AgentContext, error) {
@@ -279,7 +291,8 @@ func populateGitContext(ctx *AgentContext) {
 	}
 
 	if ctx.BaseCommit == "" {
-		ctx.BaseCommit, _ = gitwrap.OutputQuiet("rev-parse", "HEAD")
+		// Empty before the first commit, not the literal "HEAD".
+		ctx.BaseCommit = resolveRevQuiet("HEAD")
 	}
 }
 

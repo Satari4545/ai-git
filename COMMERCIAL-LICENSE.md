@@ -32,6 +32,13 @@ To obtain a commercial license, contact: yousatari@gmail.com
 
 If you are unsure which applies to you, ask: yousatari@gmail.com
 
+## Contributions
+
+Outside contributions are accepted under the
+[Contributor License Agreement](CLA.md). It lets the copyright holder include
+contributed code in both the AGPL-3.0 release and commercial licenses, while
+contributors keep the copyright in their work.
+
 ## Copyright
 
 Copyright (c) 2026 Satari4545. All rights reserved.

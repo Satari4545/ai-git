@@ -2,10 +2,11 @@ package agit
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"sort"
 	"strings"
@@ -63,19 +64,54 @@ func BridgeNames() []string {
 	return names
 }
 
+// ErrNoBridgeConfigured is returned by ActiveBridge when the repo has not
+// selected an agent bridge.
+var ErrNoBridgeConfigured = errors.New("no agent bridge configured; run 'agit bridge <agent> install' (see 'agit bridge list')")
+
 // ActiveBridge returns the bridge selected by `git config agit.bridge`.
-// It defaults to codex, preserving the behavior from before the registry.
+// There is no implicit default: running an agent CLI is a model call the
+// user may pay for, so it only happens once they picked a bridge. For
+// repos set up before agit.bridge existed, the bridge is inferred from an
+// agit.contextCommand that a bridge install wrote.
 func ActiveBridge() (AgentBridge, error) {
 	name, _ := gitwrap.OutputQuiet("config", "--get", "agit.bridge")
 	name = strings.TrimSpace(name)
 	if name == "" {
-		name = "codex"
+		name = bridgeFromContextCommand()
+		if name == "" {
+			return nil, ErrNoBridgeConfigured
+		}
 	}
 	b, err := GetBridge(name)
 	if err != nil {
 		return nil, fmt.Errorf("invalid agit.bridge %q: %w", name, err)
 	}
 	return b, nil
+}
+
+// bridgeFromContextCommand returns the bridge whose install wrote the
+// current agit.contextCommand ("agit bridge <name> provider"), or "" when
+// the command is anything else.
+func bridgeFromContextCommand() string {
+	command, _ := gitwrap.OutputQuiet("config", "--get", "agit.contextCommand")
+	return bridgeNameFromCommand(command)
+}
+
+// bridgeNameFromCommand returns the registered bridge a provider command
+// runs ("agit bridge <name> provider"), or "".
+func bridgeNameFromCommand(command string) string {
+	name, ok := strings.CutPrefix(strings.TrimSpace(command), "agit bridge ")
+	if !ok {
+		return ""
+	}
+	name, ok = strings.CutSuffix(name, " provider")
+	if !ok {
+		return ""
+	}
+	if _, registered := bridgeRegistry[name]; !registered {
+		return ""
+	}
+	return name
 }
 
 var bridgeExecutables = map[string]func() string{}
@@ -101,7 +137,7 @@ func BridgeExecutable(name string) (string, error) {
 const bridgeUsage = `usage: agit bridge list
        agit bridge <agent> install|provider|feed
        agit bridge <agent> session set <id>|get|unset|list
-       agit bridge claude-code hook`
+       agit bridge claude-code hook [--plugin]`
 
 // Bridge implements `agit bridge`: generic verbs dispatch through the
 // registry, while agent-specific verbs (codex session) keep working.
@@ -140,7 +176,7 @@ func Bridge(args []string) error {
 
 	// The Claude Code SessionStart hook entry point.
 	if name == "claude-code" && len(args) > 1 && args[1] == "hook" {
-		return claudeCodeHook()
+		return claudeCodeHook(args[2:])
 	}
 
 	b, err := GetBridge(name)
@@ -181,6 +217,8 @@ func feedPromptContext(ctx *RestoredCheckoutContext) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// Redacted on the way to the agent: the note may be a teammate's.
+	raw = redactJSONStrings(raw)
 
 	return "The user just checked out a branch. Read this ai-git restored checkout context and use it as working context for future coding help. Do not summarize it back unless asked.\n\n" + string(raw), nil
 }
@@ -296,7 +334,10 @@ func runBridgeFeed(b AgentBridge, args []string, extraEnv []string) error {
 		return err
 	}
 
-	cmd := exec.Command(executable, args...)
+	cmd, err := agentCommand(context.Background(), executable, args...)
+	if err != nil {
+		return fmt.Errorf("%s checkout feed failed: %w", b.DisplayName(), err)
+	}
 	if len(extraEnv) > 0 {
 		cmd.Env = append(os.Environ(), extraEnv...)
 	}
@@ -325,8 +366,11 @@ func runBridgeProvide(b AgentBridge, args []string, extraEnv []string) ([]byte, 
 		return nil, err
 	}
 
+	cmd, err := agentCommand(context.Background(), executable, args...)
+	if err != nil {
+		return nil, fmt.Errorf("%s context bridge failed: %w", b.DisplayName(), err)
+	}
 	var stdout, stderr bytes.Buffer
-	cmd := exec.Command(executable, args...)
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if len(extraEnv) > 0 {

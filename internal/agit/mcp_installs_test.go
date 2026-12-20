@@ -8,6 +8,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/Satari4545/ai-git/internal/testutil"
 )
 
 func readMCPConfig(t *testing.T, relPath string) map[string]any {
@@ -44,7 +46,7 @@ func agitServerEntry(t *testing.T, config map[string]any) map[string]any {
 
 func TestMCPInstallCursor(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	if err := MCPInstall("cursor"); err != nil {
 		t.Fatalf("MCPInstall failed: %v", err)
@@ -78,7 +80,7 @@ func TestMCPInstallCursor(t *testing.T) {
 
 func TestMCPInstallCursorPreservesExisting(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	cursorDir := filepath.Join(home, ".cursor")
 	if err := os.MkdirAll(cursorDir, 0o755); err != nil {
@@ -103,7 +105,7 @@ func TestMCPInstallCursorPreservesExisting(t *testing.T) {
 
 func TestMCPInstallCursorRefusesCorrupt(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	cursorDir := filepath.Join(home, ".cursor")
 	if err := os.MkdirAll(cursorDir, 0o755); err != nil {
@@ -130,7 +132,7 @@ func TestMCPInstallCursorRefusesCorrupt(t *testing.T) {
 
 func TestMCPInstallGemini(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	if err := MCPInstall("gemini"); err != nil {
 		t.Fatalf("MCPInstall failed: %v", err)
@@ -164,7 +166,7 @@ func TestMCPInstallGemini(t *testing.T) {
 
 func TestMCPInstallGeminiPreservesExisting(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	geminiDir := filepath.Join(home, ".gemini")
 	if err := os.MkdirAll(geminiDir, 0o755); err != nil {
@@ -192,7 +194,7 @@ func TestMCPInstallGeminiPreservesExisting(t *testing.T) {
 
 func TestMCPInstallGeminiRefusesCorrupt(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	geminiDir := filepath.Join(home, ".gemini")
 	if err := os.MkdirAll(geminiDir, 0o755); err != nil {
@@ -210,7 +212,7 @@ func TestMCPInstallGeminiRefusesCorrupt(t *testing.T) {
 }
 
 func TestMCPInstallUnsupportedTarget(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 
 	err := MCPInstall("windsurf")
 	if err == nil || !strings.Contains(err.Error(), "supported: codex, claude, pi, cursor, gemini, opencode") {
@@ -219,7 +221,7 @@ func TestMCPInstallUnsupportedTarget(t *testing.T) {
 }
 
 func TestMCPInstallTargetCaseInsensitive(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 
 	if err := MCPInstall("CURSOR"); err != nil {
 		t.Fatalf("MCPInstall(CURSOR) failed: %v", err)
@@ -262,7 +264,7 @@ func TestAgitMCPCommand(t *testing.T) {
 }
 
 func TestInstallCodexWritesPlatformCommand(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
+	testutil.SetHome(t, t.TempDir())
 	if err := installCodex(); err != nil {
 		t.Fatal(err)
 	}
@@ -344,7 +346,7 @@ func TestStripJSONComments(t *testing.T) {
 
 func TestMCPInstallEmptyFileTreatedAsAbsent(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	configPath := filepath.Join(home, ".cursor", "mcp.json")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
@@ -397,7 +399,7 @@ func readOpencodeMCP(t *testing.T, home string) map[string]any {
 
 func TestMCPInstallOpencodeCommentedJSONC(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	writeOpencodeJSONC(t, home, "// user comments\n{\n  // servers below\n  \"mcp\": {\n    \"other\": {\"type\": \"local\", \"command\": [\"other\"]} /* trailing */\n  }\n}\n")
 
@@ -418,7 +420,7 @@ func TestMCPInstallOpencodeCommentedJSONC(t *testing.T) {
 
 func TestMCPInstallOpencodeCommentedJSONCAlreadyConfigured(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	body := "// keep me\n{\"mcp\": {\"agit\": {\"type\": \"local\", \"command\": [\"agit\", \"mcp\", \"serve\"], \"enabled\": true}}}\n"
 	path := writeOpencodeJSONC(t, home, body)
@@ -438,7 +440,7 @@ func TestMCPInstallOpencodeCommentedJSONCAlreadyConfigured(t *testing.T) {
 
 func TestMCPInstallOpencodeCommentedJSONCStillInvalid(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	writeOpencodeJSONC(t, home, "// comment\n{not valid json\n")
 
@@ -450,7 +452,7 @@ func TestMCPInstallOpencodeCommentedJSONCStillInvalid(t *testing.T) {
 
 func TestMCPInstallCorruptJSONStillRefused(t *testing.T) {
 	home := t.TempDir()
-	t.Setenv("HOME", home)
+	testutil.SetHome(t, home)
 
 	configPath := filepath.Join(home, ".cursor", "mcp.json")
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {

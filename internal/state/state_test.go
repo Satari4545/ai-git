@@ -76,6 +76,50 @@ func TestCaptureEmptyIntent(t *testing.T) {
 	}
 }
 
+// Git C-quotes non-ASCII file names in its default output
+// ("src/\303\274.go", quotes included); capture must record the real names,
+// which every reader (why, history, get_history) shows to agents.
+func TestCaptureRecordsUnquotedFileNames(t *testing.T) {
+	const spaced, unicode = "docs/design notes.md", "src/ünïcødé/日本語.go"
+	dir := testutil.InitRepo(t)
+	testutil.StageFile(t, dir, spaced, "# notes\n")
+	testutil.StageFile(t, dir, unicode, "package mod\n")
+
+	check := func(name string, delta *LogicDelta) {
+		t.Helper()
+		for _, want := range []string{spaced, unicode} {
+			found := false
+			for _, f := range delta.CodeReality.ActiveFiles {
+				found = found || f == want
+			}
+			if !found {
+				t.Errorf("%s: ActiveFiles = %q, missing %q", name, delta.CodeReality.ActiveFiles, want)
+			}
+		}
+		for _, r := range delta.MCP.Resources {
+			if strings.Contains(r.Name, `\3`) || strings.HasPrefix(r.Name, `"`) {
+				t.Errorf("%s: resource name %q is C-quoted", name, r.Name)
+			}
+		}
+		if strings.Contains(delta.CodeReality.GitStatus+delta.CodeReality.DiffStat, `\3`) {
+			t.Errorf("%s: status/diffstat escape non-ASCII names:\n%s\n%s", name, delta.CodeReality.GitStatus, delta.CodeReality.DiffStat)
+		}
+	}
+
+	staged, _, _, err := Capture("unicode")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("Capture", staged)
+
+	testutil.RunGit(t, dir, "commit", "-qm", "unicode")
+	committed, _, _, err := CaptureCommit("unicode", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("CaptureCommit", committed)
+}
+
 func TestCaptureNoStagedChanges(t *testing.T) {
 	testutil.InitRepo(t)
 
@@ -123,6 +167,50 @@ func TestCaptureContextIDBindsToContent(t *testing.T) {
 		if tc.id != want {
 			t.Errorf("capture %d: context ID %q != sha256 of captured payload (%q)", i+1, tc.id, want)
 		}
+	}
+}
+
+// Sanitizers must run before hashing: the contextID is what the commit
+// trailer carries, so it has to describe the payload that gets stored.
+func TestCaptureSanitizersRunBeforeHashing(t *testing.T) {
+	dir := testutil.InitRepo(t)
+	testutil.StageFile(t, dir, "a.go", "package a\n")
+
+	_, rawID, _, err := Capture("ship password=hunter2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var order []string
+	delta, id, pretty, err := Capture("ship password=hunter2",
+		func(d *LogicDelta) {
+			order = append(order, "first")
+			d.AgentThinking.IntentSummary = strings.ReplaceAll(d.AgentThinking.IntentSummary, "hunter2", "[REDACTED]")
+		},
+		func(d *LogicDelta) { order = append(order, "second") },
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(order, ",") != "first,second" {
+		t.Errorf("sanitizers ran as %v, want in order", order)
+	}
+	if strings.Contains(string(pretty), "hunter2") {
+		t.Errorf("serialized payload still has the unsanitized value:\n%s", pretty)
+	}
+	if id == rawID {
+		t.Error("contextID did not change with the sanitized content; it was hashed before sanitizing")
+	}
+	raw, err := json.Marshal(delta)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	if want := "ctx_sha256:" + hex.EncodeToString(sum[:]); id != want {
+		t.Errorf("contextID %q != sha256 of the sanitized payload (%q)", id, want)
+	}
+	var stored LogicDelta
+	if err := json.Unmarshal(pretty, &stored); err != nil || stored.AgentThinking.IntentSummary != delta.AgentThinking.IntentSummary {
+		t.Errorf("stored payload intent = %q (err %v), want %q", stored.AgentThinking.IntentSummary, err, delta.AgentThinking.IntentSummary)
 	}
 }
 
