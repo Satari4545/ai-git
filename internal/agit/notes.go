@@ -189,7 +189,10 @@ func parseAgitNoteCount(raw []byte) (json.RawMessage, int, error) {
 	for i, obj := range objs {
 		sources[i] = noteSource{note: obj}
 	}
-	merged, err := json.Marshal(mergeNoteObjects(sources))
+	// git concatenates the note already on the commit first. After an amend
+	// that is the note post-commit just attached, and the copied note of the
+	// replaced commit follows it, often stamped in the same second.
+	merged, err := json.Marshal(mergeNoteObjectsTies(sources, true))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -210,11 +213,23 @@ type noteSource struct {
 // folded source context (flattened, de-duplicated, in source order).
 // Sources are expected oldest first, which is how git concatenates them.
 func mergeNoteObjects(sources []noteSource) noteObject {
+	return mergeNoteObjectsTies(sources, false)
+}
+
+// mergeNoteObjectsTies is mergeNoteObjects with a choice for two sources
+// stamped in the same second: the later source wins by default (carry
+// lists sources oldest commit first), the earlier one with firstWinsTies
+// (a note git concatenated, where the commit's own note comes first).
+func mergeNoteObjectsTies(sources []noteSource, firstWinsTies bool) noteObject {
 	primary := 0
 	for i := 1; i < len(sources); i++ {
-		if !noteOlder(sources[i].note, sources[primary].note) {
-			primary = i
+		if noteOlder(sources[i].note, sources[primary].note) {
+			continue
 		}
+		if firstWinsTies && noteSameTime(sources[i].note, sources[primary].note) {
+			continue
+		}
+		primary = i
 	}
 
 	var entries []carriedContext
@@ -317,6 +332,13 @@ func noteOlder(a, b noteObject) bool {
 	ta, okA := noteTime(a)
 	tb, okB := noteTime(b)
 	return okA && okB && ta.Before(tb)
+}
+
+// noteSameTime reports whether both notes carry a timestamp and they are equal.
+func noteSameTime(a, b noteObject) bool {
+	ta, okA := noteTime(a)
+	tb, okB := noteTime(b)
+	return okA && okB && ta.Equal(tb)
 }
 
 func noteTime(obj noteObject) (time.Time, bool) {
